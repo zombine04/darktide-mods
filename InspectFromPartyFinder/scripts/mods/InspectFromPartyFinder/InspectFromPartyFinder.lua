@@ -3,7 +3,7 @@ local mod = get_mod("InspectFromPartyFinder")
 mod._info = {
     title = "Inspect from Party Finder",
     author = "Zombine & LucLeto",
-    date = "2025/12/07",
+    date = "2026/12/02",
     version = "1.0.6"
 }
 mod:info("Version " .. mod._info.version)
