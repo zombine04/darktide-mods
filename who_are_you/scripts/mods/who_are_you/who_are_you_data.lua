@@ -55,6 +55,11 @@ local data = {
                 }
             },
             {
+                setting_id = "chat_archetype_icon",
+                type = "checkbox",
+                default_value = false,
+            },
+            {
                 setting_id = "enable_display_self",
                 type = "checkbox",
                 default_value = true,

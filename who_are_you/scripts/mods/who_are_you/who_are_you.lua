@@ -40,6 +40,13 @@ for i = 1, NUM_ICONS do
     ICON_PREFIXES[i] = ICON_GLYPHS[i] .. " "
 end
 
+-- archetype name -> "<class icon> ", built once so chat names need no new prefix strings
+local ARCHETYPE_ICON_PREFIXES = {}
+
+for archetype_name, glyph in pairs(UISettings.archetype_font_icon) do
+    ARCHETYPE_ICON_PREFIXES[archetype_name] = glyph .. " "
+end
+
 -- resolution state of an account name
 local STATE_UNRESOLVED = "unresolved" -- no usable name yet
 local STATE_TENTATIVE = "tentative" -- usable, but the platform or platform username may still change it
@@ -76,11 +83,13 @@ mod._queue = _queue
 
 -- settings read every frame are cached here instead of calling mod:get
 local _enabled = {}
+local _chat_archetype_icon = false
 -- bumped whenever a setting changes, so names built from uncached settings get rebuilt
 local _settings_revision = 0
 
 local _refresh_settings = function()
     mod.current_style = mod:get("display_style")
+    _chat_archetype_icon = mod:get("chat_archetype_icon")
 
     for ref, setting_id in pairs(ENABLE_SETTING_IDS) do
         _enabled[ref] = mod:get(setting_id)
@@ -436,19 +445,49 @@ end
 
 -- Chat
 
+-- the sender's class icon prefix, or nil for a blocked sender or an unknown class
+local _archetype_icon_prefix = function(chat, participant)
+    local player_info = chat:_find_participant_player_info(participant)
+
+    if not player_info or player_info:is_blocked() then
+        return nil
+    end
+
+    local profile = player_info:profile()
+    local archetype = profile and profile.archetype
+
+    return archetype and ARCHETYPE_ICON_PREFIXES[archetype.name]
+end
+
+-- vanilla also uses this for the join and leave notices; the player's own messages don't go through it
 mod:hook(CLASS.ConstantElementChat, "_participant_displayname", function(func, self, participant)
     local character_name = func(self, participant)
 
-    if _enabled.chat and character_name and character_name ~= "" then
+    if not character_name or character_name == "" then
+        return character_name
+    end
+
+    local name = character_name
+
+    if _enabled.chat then
         local account_id = participant.account_id
         local account_name = mod.account_name(account_id)
 
         if account_name then
-            return modify_character_name(character_name, account_name, account_id, "chat")
+            name = modify_character_name(character_name, account_name, account_id, "chat")
         end
     end
 
-    return character_name
+    -- independent of the chat target, so class icons can be shown without account names
+    if _chat_archetype_icon then
+        local prefix = _archetype_icon_prefix(self, participant)
+
+        if prefix then
+            return prefix .. name
+        end
+    end
+
+    return name
 end)
 
 -- Lobby
