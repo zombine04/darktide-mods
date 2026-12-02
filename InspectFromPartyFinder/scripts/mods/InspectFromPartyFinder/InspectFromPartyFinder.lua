@@ -2,9 +2,9 @@ local mod = get_mod("InspectFromPartyFinder")
 
 mod._info = {
     title = "Inspect from Party Finder",
-    author = "Zombine",
-    date = "2025/12/07",
-    version = "1.0.4"
+    author = "Zombine & LucLeto",
+    date = "2026/12/02",
+    version = "1.0.6"
 }
 mod:info("Version " .. mod._info.version)
 
@@ -208,19 +208,54 @@ local _get_player_info = function(account_id)
     return account_id and social_service and social_service:get_player_info_by_account_id(account_id)
 end
 
+local _no_sound = function() end
+
 local _open_inventory = function(parent, player)
+    -- the stimm lab inside the inspected inventory builds a tutorial overlay whose world and renderer
+    -- names collide with the Havoc view's, so Havoc must not stay open underneath
+    local ui_manager = Managers.ui
+
+    if ui_manager:view_active("havoc_background_view") then
+        -- Havoc only goes out of sight here, so skip the terminal exit sound close_view plays at once:
+        -- the instance field hides the view's _play_sound for this one call
+        local havoc_view = ui_manager:view_instance("havoc_background_view")
+
+        havoc_view._play_sound = _no_sound
+        ui_manager:close_view("havoc_background_view")
+        havoc_view._play_sound = nil
+
+        -- the cb_handle_back_pressed hook reopens it when Back closes the Party Finder
+        parent._ifpf_reopen_havoc = true
+    end
+
     parent._ifpf_peer_id = player:peer_id()
     parent._ifpf_local_player_id = player:local_player_id()
 
-    Managers.ui:open_view("inventory_background_view", nil, nil, nil, nil, {
+    ui_manager:open_view("inventory_background_view", nil, nil, nil, nil, {
         is_readonly = true,
         player = player
     })
 end
 
 local _add_pressed_callback = function(self, hotspot, account_id)
-    if hotspot and not hotspot.pressed_callback then
-        hotspot.pressed_callback = callback(self, "cb_on_player_inspect_pressed", account_id)
+    if not hotspot then
+        return
+    end
+
+    local pressed_callback = hotspot.pressed_callback
+
+    -- keep callbacks installed by the game or other mods
+    if pressed_callback and pressed_callback ~= hotspot._ifpf_pressed_callback then
+        return
+    end
+
+    -- widgets are reused, so rebind whenever the displayed player changes
+    if account_id ~= hotspot._ifpf_account_id or account_id and not pressed_callback then
+        pressed_callback = account_id and callback(self, "cb_on_player_inspect_pressed", account_id) or nil
+
+        hotspot.pressed_callback = pressed_callback
+        hotspot._ifpf_pressed_callback = pressed_callback
+        hotspot._ifpf_account_id = account_id
     end
 end
 
@@ -256,12 +291,23 @@ mod:hook_safe(CLASS.GroupFinderView, "init", function(self)
     end
 end)
 
--- close havoc_background_view to prevent overwriting tutorial_overlay in stimm lab
-mod:hook_safe(CLASS.GroupFinderView, "on_enter", function(self)
+-- a view always opens on top, so the Havoc menu that _open_inventory closed can only come back
+-- once Back closes the Party Finder
+mod:hook_safe(CLASS.GroupFinderView, "cb_handle_back_pressed", function(self)
+    if not self._ifpf_reopen_havoc then
+        return
+    end
+
     local ui_manager = Managers.ui
 
-    if ui_manager:view_active("havoc_background_view") then
-        ui_manager:close_view("havoc_background_view")
+    -- a Back that only went up one tag page keeps the Party Finder open
+    if ui_manager:is_view_closing(self.view_name) and not ui_manager:view_active("havoc_background_view") then
+        self._ifpf_reopen_havoc = nil
+
+        -- same context as the Havoc terminal: without can_exit, Havoc keeps its own Back handling
+        ui_manager:open_view("havoc_background_view", nil, nil, nil, nil, {
+            hub_interaction = true
+        })
     end
 end)
 
@@ -271,17 +317,15 @@ mod:hook_safe(CLASS.GroupFinderView, "_update_listed_group", function(self)
     local members = own_group.members
     local widgets = self._widgets_by_name
 
-    for i = 1, #members do
+    -- visit every slot so emptied ones drop their callback
+    for i = 1, 4 do
         local member = members[i]
+        local widget = widgets["team_member_" .. i]
+        local content = widget.content
+        local hotspot = content.hotspot
+        local account_id = member and member.account_id
 
-        if member then
-            local widget = widgets["team_member_" .. i]
-            local content = widget.content
-            local hotspot = content.hotspot
-            local account_id = member.account_id
-
-            _add_pressed_callback(self, hotspot, account_id)
-        end
+        _add_pressed_callback(self, hotspot, account_id)
     end
 end)
 
