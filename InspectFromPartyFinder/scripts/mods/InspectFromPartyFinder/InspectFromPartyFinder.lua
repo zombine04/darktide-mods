@@ -4,7 +4,7 @@ mod._info = {
     title = "Inspect from Party Finder",
     author = "Zombine & LucLeto",
     date = "2025/12/07",
-    version = "1.0.5"
+    version = "1.0.6"
 }
 mod:info("Version " .. mod._info.version)
 
