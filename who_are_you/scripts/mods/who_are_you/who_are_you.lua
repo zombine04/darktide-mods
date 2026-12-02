@@ -3,8 +3,8 @@ local mod = get_mod("who_are_you")
 mod._info = {
     title = "Who Are You",
     author = "Zombine",
-    date = "2025/12/03",
-    version = "3.7.4",
+    date = "2026/12/02",
+    version = "3.11.0",
 }
 mod:info("Version " .. mod._info.version)
 
@@ -12,6 +12,13 @@ local NumericUI = get_mod("NumericUI")
 local ProfileUtils = require("scripts/utilities/profile_utils")
 local TextUtils = require("scripts/utilities/ui/text")
 local UISettings = require("scripts/settings/ui/ui_settings")
+local math_huge = math.huge
+local math_min = math.min
+local pairs = pairs
+local string_find = string.find
+local string_format = string.format
+local string_gsub = string.gsub
+local string_sub = string.sub
 local ICONS = {
     steam = "\xEE\x81\xAB",
     xbox = "\xEE\x81\xAC",
@@ -19,25 +26,141 @@ local ICONS = {
     ps5 = "\xEE\x81\xB1",
     unknown = "\xEE\x81\xAF"
 }
+-- distinct glyphs of ICONS (psn and ps5 share one)
+local ICON_GLYPHS = {
+    ICONS.steam,
+    ICONS.xbox,
+    ICONS.psn,
+    ICONS.unknown,
+}
+local NUM_ICONS = #ICON_GLYPHS
+local ICON_PREFIXES = {}
+
+for i = 1, NUM_ICONS do
+    ICON_PREFIXES[i] = ICON_GLYPHS[i] .. " "
+end
+
+-- archetype name -> "<class icon> ", built once so chat names need no new prefix strings
+local ARCHETYPE_ICON_PREFIXES = {}
+
+for archetype_name, glyph in pairs(UISettings.archetype_font_icon) do
+    ARCHETYPE_ICON_PREFIXES[archetype_name] = glyph .. " "
+end
+
+-- resolution state of an account name
+local STATE_UNRESOLVED = "unresolved" -- no usable name yet
+local STATE_TENTATIVE = "tentative" -- usable, but the platform or platform username may still change it
+local STATE_RESOLVED = "resolved"
+
+-- seconds between lookups of a queued account, doubled after each lookup up to the max
+local UNRESOLVED_RETRY_DELAY = 0.1
+local UNRESOLVED_MAX_RETRY_DELAY = 0.5
+local TENTATIVE_RETRY_DELAY = 0.5
+local TENTATIVE_MAX_RETRY_DELAY = 4
+-- unresolved accounts are dropped once nothing has asked for them for this long
+local UNRESOLVED_EXPIRY = 10
+-- tentative names are refined for this long, and rest at least as long before being refined again
+local TENTATIVE_EXPIRY = 30
+
+-- ref -> "enable_<ref>" setting id, e.g. nameplate -> enable_nameplate
+local ENABLE_SETTING_IDS = {}
+
+for i = 1, #mod.modified_elements do
+    local element = mod.modified_elements[i]
+
+    ENABLE_SETTING_IDS[string.sub(element, 2)] = "enable" .. element
+end
 
 mod._account_names = mod:persistent_table("account_names")
-mod._queue = mod:persistent_table("queue")
-mod.current_style = mod:get("display_style")
+
+-- id -> resolution record of every account that was looked up
+local _resolutions = {}
+-- id -> resolution record of the accounts that are still being looked up
+local _queue = {}
+
+mod._resolutions = _resolutions
+mod._queue = _queue
+
+-- settings read every frame are cached here instead of calling mod:get
+local _enabled = {}
+local _chat_archetype_icon = false
+-- bumped whenever a setting changes, so names built from uncached settings get rebuilt
+local _settings_revision = 0
+
+local _refresh_settings = function()
+    mod.current_style = mod:get("display_style")
+    _chat_archetype_icon = mod:get("chat_archetype_icon")
+
+    for ref, setting_id in pairs(ENABLE_SETTING_IDS) do
+        _enabled[ref] = mod:get(setting_id)
+    end
+
+    _settings_revision = _settings_revision + 1
+end
+
+_refresh_settings()
+
+-- bumped whenever a cached name changes, so rendered names get rebuilt
+local _name_revision = 0
+-- seconds summed from update's dt (DMF passes no t)
+local _clock = 0
+-- earliest next_check in the queue
+local _next_check = math_huge
 
 -- ##############################
 -- Manage Account Names
 -- ##############################
 
+local _get_record = function(id)
+    local record = _resolutions[id]
+
+    if not record then
+        record = {
+            state = STATE_UNRESOLVED,
+            next_check = 0,
+            retry_delay = UNRESOLVED_RETRY_DELAY,
+            expires_at = 0,
+            rest_until = 0,
+            -- measurements for tuning the delays, see debug_who_are_you
+            requested_at = _clock,
+            checks = 0,
+        }
+        _resolutions[id] = record
+    end
+
+    return record
+end
+
+local _schedule = function(record, delay)
+    local next_check = _clock + delay
+
+    record.next_check = next_check
+
+    if next_check < _next_check then
+        _next_check = next_check
+    end
+end
+
+-- (re)starts looking up an account from the shortest retry delay
+local _enqueue = function(id, record, state)
+    local is_tentative = state == STATE_TENTATIVE
+
+    record.state = state
+    record.retry_delay = is_tentative and TENTATIVE_RETRY_DELAY or UNRESOLVED_RETRY_DELAY
+    record.expires_at = _clock + (is_tentative and TENTATIVE_EXPIRY or UNRESOLVED_EXPIRY)
+    _queue[id] = record
+end
+
+local _clear_queue = function()
+    table.clear(_queue)
+    _next_check = math_huge
+end
+
+-- checks the name itself: vanilla builds "<icon> <name>", and the icon may still be unresolved
+-- or wrapped in other mods' markup, so a placeholder name is recognized by the end of the string
 mod.is_unknown = function(account_name)
-    if string.match(account_name, ICONS.unknown) then
-        return true
-    end
-
-    for _, icon in pairs(ICONS) do
-        account_name = string.gsub(account_name, icon .. " ", "")
-    end
-
     return account_name == "N/A" or account_name == "[unknown]"
+        or string_sub(account_name, -4) == " N/A" or string_sub(account_name, -10) == " [unknown]"
 end
 
 mod.account_name = function(id)
@@ -48,55 +171,201 @@ mod.account_name = function(id)
     local account_name = mod._account_names[id]
 
     if account_name then
+        local record = _resolutions[id]
+
+        -- a tentative name that is shown again after resting gets refined again
+        if record and record.state == STATE_TENTATIVE and not _queue[id] and _clock >= record.rest_until then
+            _enqueue(id, record, STATE_TENTATIVE)
+            _schedule(record, 0)
+        end
+
         if mod:get("hide_identifier_tag") then
             account_name = account_name:gsub("#%d+$", "")
         end
     else
-        mod._queue[id] = id
+        local record = _queue[id]
+
+        if record then
+            -- still asked for, so it stays queued
+            record.expires_at = _clock + UNRESOLVED_EXPIRY
+        else
+            record = _get_record(id)
+            _enqueue(id, record, STATE_UNRESOLVED)
+            _schedule(record, 0)
+        end
     end
 
     return account_name
 end
 
-mod.set_account_name = function(id, name)
+-- tentative names stay queued so they can be refined later
+mod.set_account_name = function(id, name, is_tentative)
+    local record = _get_record(id)
+
     mod._account_names[id] = name
-    mod._queue[id] = nil
+
+    if not record.cached_at then
+        record.cached_at = _clock
+        record.first_name_after = _clock - record.requested_at
+    end
+
+    if is_tentative then
+        if record.state ~= STATE_TENTATIVE then
+            _enqueue(id, record, STATE_TENTATIVE)
+            _schedule(record, record.retry_delay)
+        end
+    else
+        record.state = STATE_RESOLVED
+        record.final_name_after = _clock - record.requested_at
+        _queue[id] = nil
+    end
 end
 
 mod.clear_account_names = function()
     for id, _ in pairs(mod._account_names) do
         mod._account_names[id] = nil
     end
+
+    table.clear(_resolutions)
+    _clear_queue()
 end
 
-mod.update = function(dt, t)
-    if not table.is_empty(mod._queue) then
-        for account_id, _ in pairs(mod._queue) do
-            local player_info = Managers.data_service.social:get_player_info_by_account_id(account_id)
+-- vanilla is still resolving the platform or the platform username
+local _is_tentative = function(player_info)
+    local icon = player_info:platform_icon()
 
-            if player_info then
-                local account_name = player_info:user_display_name()
-                local character_name = player_info:character_name()
+    -- plain find, since other mods may wrap the icon in markup
+    if not icon or string_find(icon, ICONS.unknown, 1, true) then
+        return true
+    end
 
-                if not mod.is_unknown(account_name) then
-                    mod.set_account_name(account_id, account_name)
-                    --mod:echo(character_name .. ": " .. account_name)
-                end
+    local presence_manager = Managers.presence
+
+    if not presence_manager then
+        return true
+    end
+
+    local myself = presence_manager:presence_entry_myself()
+    local platform = player_info:platform()
+
+    if myself and platform == myself:platform() then
+        return presence_manager:get_requested_platform_username(platform, player_info:platform_user_id()) == nil
+    end
+
+    return false
+end
+
+local _resolve = function(account_id, record, social)
+    record.checks = record.checks + 1
+
+    local player_info = social:get_player_info_by_account_id(account_id)
+
+    if player_info then
+        local account_name = player_info:user_display_name()
+
+        if not mod.is_unknown(account_name) then
+            local cached_name = mod._account_names[account_id]
+
+            if cached_name and cached_name ~= account_name then
+                _name_revision = _name_revision + 1
             end
+
+            mod.set_account_name(account_id, account_name, _is_tentative(player_info))
+            --mod:echo(player_info:character_name() .. ": " .. account_name)
         end
     end
 end
 
--- change cross platform icon to acutual platform icons (experimental)
+-- only accounts whose retry is due are looked up, so idle frames cost a single compare
+mod.update = function(dt)
+    local clock = _clock + dt
 
-mod:hook_origin("PresenceEntryImmaterium", "platform_icon", function(self)
-    local platform = self._immaterium_entry.platform
+    _clock = clock
 
-    if ICONS[platform] then
-        return ICONS[platform]
+    if clock < _next_check then
+        return
     end
 
-    return ICONS.unknown -- unknown
+    local data_service = Managers.data_service
+    local social = data_service and data_service.social
+
+    if not social then
+        return
+    end
+
+    local queue = _queue
+    local next_check = math_huge
+
+    for account_id, record in pairs(queue) do
+        local record_next_check = record.next_check
+
+        if record_next_check <= clock then
+            if clock >= record.expires_at then
+                queue[account_id] = nil
+                record.rest_until = clock + TENTATIVE_EXPIRY
+            else
+                _resolve(account_id, record, social)
+
+                if queue[account_id] then
+                    local retry_delay = record.retry_delay
+                    local max_retry_delay = record.state == STATE_TENTATIVE and TENTATIVE_MAX_RETRY_DELAY or UNRESOLVED_MAX_RETRY_DELAY
+
+                    record_next_check = clock + retry_delay
+                    record.next_check = record_next_check
+                    record.retry_delay = math_min(retry_delay * 2, max_retry_delay)
+                end
+            end
+        end
+
+        if queue[account_id] and record_next_check < next_check then
+            next_check = record_next_check
+        end
+    end
+
+    _next_check = next_check
+end
+
+-- change cross platform icon to acutual platform icons (experimental)
+-- own and unrecognized platforms are left to vanilla
+
+mod:hook("PresenceEntryImmaterium", "platform_icon", function(func, self, in_platform, ...)
+    local platform = self._immaterium_entry.platform
+
+    if platform == "" then
+        platform = in_platform
+    end
+
+    local icon = platform ~= self._my_own_platform and ICONS[platform]
+
+    if icon then
+        return icon
+    end
+
+    return func(self, in_platform, ...)
+end)
+
+-- a presence update brings the account name and requests the platform username,
+-- so a pending account is looked up right away instead of waiting for its retry
+
+mod:hook_safe("PresenceEntryImmaterium", "update_with", function(self, new_entry)
+    local account_id = new_entry.account_id
+    local record = account_id and _resolutions[account_id]
+
+    if not record then
+        return
+    end
+
+    local state = record.state
+
+    if state == STATE_TENTATIVE then
+        _enqueue(account_id, record, state)
+    elseif state == STATE_UNRESOLVED and _queue[account_id] then
+        record.retry_delay = UNRESOLVED_RETRY_DELAY
+    else
+        return
+    end
+
+    _schedule(record, 0)
 end)
 
 -- ##############################
@@ -111,7 +380,7 @@ local _is_myself = function(account_id)
 end
 
 local _format_inline_code = function(property, value)
-    return string.format("{#%s(%s)}", property, value)
+    return string_format("{#%s(%s)}", property, value)
 end
 
 local _apply_style = function(name, ref)
@@ -121,7 +390,7 @@ local _apply_style = function(name, ref)
         suffix = "_" .. ref
     end
 
-    name = string.format(" (%s){#reset()}", name)
+    name = string_format(" (%s){#reset()}", name)
 
     if mod:get("enable_custom_size" .. suffix) then
         local size = mod:get("sub_name_size" .. suffix)
@@ -134,7 +403,7 @@ local _apply_style = function(name, ref)
 
         if custom_color and Color[custom_color] then
             local c = Color[custom_color](255, true)
-            local rgb = string.format("%s,%s,%s", c[2], c[3], c[4])
+            local rgb = string_format("%s,%s,%s", c[2], c[3], c[4])
 
              name = _format_inline_code("color", rgb) .. name
         end
@@ -148,16 +417,16 @@ local modify_character_name = function(name, account_name, account_id, ref)
     local icon_style = mod:get("platform_icon")
     local prefix = ""
 
-    for platform, icon in pairs(ICONS) do
-        if string.match(account_name, icon) then
-            prefix = icon .. " "
+    for i = 1, NUM_ICONS do
+        if string_find(account_name, ICON_GLYPHS[i], 1, true) then
+            prefix = ICON_PREFIXES[i]
         end
     end
 
     if icon_style == "off" then
-        account_name = string.gsub(account_name, prefix, "")
+        account_name = string_gsub(account_name, prefix, "")
     elseif icon_style == "character_only" then
-        account_name = string.gsub(account_name, prefix, "")
+        account_name = string_gsub(account_name, prefix, "")
         name = prefix .. name
     end
 
@@ -174,31 +443,57 @@ local modify_character_name = function(name, account_name, account_id, ref)
     return name
 end
 
-local is_current_style = function(style)
-    return style == mod.current_style
-end
-
 -- Chat
 
+-- the sender's class icon prefix, or nil for a blocked sender or an unknown class
+local _archetype_icon_prefix = function(chat, participant)
+    local player_info = chat:_find_participant_player_info(participant)
+
+    if not player_info or player_info:is_blocked() then
+        return nil
+    end
+
+    local profile = player_info:profile()
+    local archetype = profile and profile.archetype
+
+    return archetype and ARCHETYPE_ICON_PREFIXES[archetype.name]
+end
+
+-- vanilla also uses this for the join and leave notices; the player's own messages don't go through it
 mod:hook(CLASS.ConstantElementChat, "_participant_displayname", function(func, self, participant)
     local character_name = func(self, participant)
 
-    if mod:get("enable_chat") and character_name and character_name ~= "" then
+    if not character_name or character_name == "" then
+        return character_name
+    end
+
+    local name = character_name
+
+    if _enabled.chat then
         local account_id = participant.account_id
         local account_name = mod.account_name(account_id)
 
         if account_name then
-            return modify_character_name(character_name, account_name, account_id, "chat")
+            name = modify_character_name(character_name, account_name, account_id, "chat")
         end
     end
 
-    return character_name
+    -- independent of the chat target, so class icons can be shown without account names
+    if _chat_archetype_icon then
+        local prefix = _archetype_icon_prefix(self, participant)
+
+        if prefix then
+            return prefix .. name
+        end
+    end
+
+    return name
 end)
 
 -- Lobby
 
 mod:hook_safe(CLASS.LobbyView, "_sync_player", function(self, unique_id, player)
-    if not mod:get("enable_lobby") then
+    if not _enabled.lobby then
         return
     end
 
@@ -210,7 +505,7 @@ mod:hook_safe(CLASS.LobbyView, "_sync_player", function(self, unique_id, player)
     if slot then
         local is_synced = slot.synced
 
-        if is_synced and not is_current_style(slot.wru_style) or not slot.wru_modified then
+        if is_synced and slot.wru_style ~= mod.current_style or not slot.wru_modified or slot.wru_revision ~= _name_revision then
             local profile = player:profile()
             local panel_widget = slot.panel_widget
             local panel_content = panel_widget.content
@@ -222,9 +517,10 @@ mod:hook_safe(CLASS.LobbyView, "_sync_player", function(self, unique_id, player)
                 local character_level = profile.current_level .. " \xEE\x80\x86"
                 local modified_name = modify_character_name(character_name, account_name, account_id, ref)
 
-                panel_content.character_name = string.format("%s %s", character_level, modified_name)
+                panel_content.character_name = string_format("%s %s", character_level, modified_name)
                 slot.wru_modified = true
                 slot.wru_style = mod.current_style
+                slot.wru_revision = _name_revision
                 slot.tl_modified = false
             end
         end
@@ -236,6 +532,20 @@ mod:hook_safe(CLASS.LobbyView, "_reset_spawn_slot", function(self, slot)
 end)
 
 -- Nameplate
+
+-- marker types are a fixed set, so each one is classified only once
+local _player_nameplate_types = {}
+
+local _is_player_nameplate = function(marker_type)
+    local is_player_nameplate = _player_nameplate_types[marker_type]
+
+    if is_player_nameplate == nil then
+        is_player_nameplate = marker_type:match("nameplate") ~= nil and not marker_type:match("companion")
+        _player_nameplate_types[marker_type] = is_player_nameplate
+    end
+
+    return is_player_nameplate
+end
 
 local function _create_character_text(marker)
     local player = marker.data
@@ -268,7 +578,7 @@ local function _create_character_text(marker)
 end
 
 mod:hook_safe(CLASS.HudElementWorldMarkers, "event_add_world_marker_unit", function(self, marker_type, unit, callback, data)
-    if marker_type:match("nameplate") and not marker_type:match("companion") then
+    if _is_player_nameplate(marker_type) then
         local markers = self._markers_by_type[marker_type]
         local len = #markers
 
@@ -308,24 +618,28 @@ mod:hook_safe(CLASS.HudElementWorldMarkers, "event_add_world_marker_unit", funct
 end)
 
 mod:hook_safe(CLASS.HudElementWorldMarkers, "_calculate_markers", function(self, dt, t)
-    if not mod:get("enable_nameplate") then
+    if not _enabled.nameplate then
         return
     end
 
     local markers_by_type = self._markers_by_type
-    local ref = "nameplate"
+    local current_style = mod.current_style
+    local name_revision = _name_revision
 
     for marker_type, markers in pairs(markers_by_type) do
-        if marker_type:match(ref) and not marker_type:match("companion") then
+        if _is_player_nameplate(marker_type) then
+            local is_combat = marker_type == "nameplate_party"
+
             for i = 1, #markers do
                 local marker = markers[i]
-                local is_combat = marker_type == "nameplate_party"
 
                 if marker.rank_promise then
                     return
                 end
 
-                if not is_current_style(marker.wru_style) or not marker.wru_modified then
+                -- a leaving player is deleted a few frames before its nameplate is removed
+                if (marker.wru_style ~= current_style or not marker.wru_modified or marker.wru_revision ~= name_revision)
+                    and not marker.data.__deleted then
                     local player = marker.data
                     local profile = player:profile()
                     local content = marker.widget.content
@@ -405,6 +719,7 @@ mod:hook_safe(CLASS.HudElementWorldMarkers, "_calculate_markers", function(self,
 
                                     marker.wru_modified = true
                                     marker.wru_style = mod.current_style
+                                    marker.wru_revision = name_revision
                                     marker.tl_modified = false
                                 end)
 
@@ -413,6 +728,7 @@ mod:hook_safe(CLASS.HudElementWorldMarkers, "_calculate_markers", function(self,
                         else
                             marker.wru_modified = true
                             marker.wru_style = mod.current_style
+                            marker.wru_revision = name_revision
                             marker.tl_modified = false
                         end
                     end
@@ -425,7 +741,7 @@ end)
 -- Team Hud
 
 local modify_player_panel_name = function(self, dt, t, player)
-    if not mod:get("enable_team_panel") then
+    if not _enabled.team_panel then
         return
     end
 
@@ -438,7 +754,7 @@ local modify_player_panel_name = function(self, dt, t, player)
         container_size[1] = 500
     end
 
-    if not is_current_style(self.wru_style) or not self.wru_modified then
+    if self.wru_style ~= mod.current_style or not self.wru_modified or self.wru_revision ~= _name_revision then
         local profile = player:profile()
         local account_id = player:account_id()
         local account_name = mod.account_name(account_id)
@@ -452,6 +768,7 @@ local modify_player_panel_name = function(self, dt, t, player)
             self:_set_player_name(string_symbol .. modified_name, character_level)
             self.wru_modified = true
             self.wru_style = mod.current_style
+            self.wru_revision = _name_revision
             self.tl_modified = false
         end
     end
@@ -467,6 +784,48 @@ mod:hook_safe(CLASS.HudElementTeamPlayerPanelHub, "_set_rich_presence",  functio
     self.tl_modified = false
 end)
 
+local reset_player_panel_name = function(self)
+    self._current_player_name = nil
+    self.wru_modified = false
+    self.tl_modified = false
+    self.tl_level_text = nil
+    self.tl_level_base_text = nil
+end
+
+local refresh_player_name_prefix = function(func, self, player)
+    if not player or player.__deleted or not _enabled.team_panel then
+        return func(self, player)
+    end
+
+    local profile = player:profile()
+    local archetype = profile and profile.archetype
+    local character_id = profile and profile.character_id
+    local archetype_name = archetype and archetype.name
+    local player_slot = player.slot and player:slot()
+    local previous_prefix = self._player_name_prefix
+    local identity_changed = not self.wru_prefix_initialized or character_id ~= self.wru_prefix_character_id
+        or archetype_name ~= self.wru_prefix_archetype_name or player_slot ~= self.wru_prefix_slot
+
+    if identity_changed then
+        self.wru_prefix_initialized = true
+        self.wru_prefix_character_id = character_id
+        self.wru_prefix_archetype_name = archetype_name
+        self.wru_prefix_slot = player_slot
+        self._player_name_prefix = nil
+    end
+
+    func(self, player)
+
+    if identity_changed or self._player_name_prefix ~= previous_prefix then
+        reset_player_panel_name(self)
+    end
+end
+
+mod:hook(CLASS.HudElementPersonalPlayerPanel, "_update_player_name_prefix", refresh_player_name_prefix)
+mod:hook(CLASS.HudElementPersonalPlayerPanelHub, "_update_player_name_prefix", refresh_player_name_prefix)
+mod:hook(CLASS.HudElementTeamPlayerPanel, "_update_player_name_prefix", refresh_player_name_prefix)
+mod:hook(CLASS.HudElementTeamPlayerPanelHub, "_update_player_name_prefix", refresh_player_name_prefix)
+
 -- Combat Feed
 
 mod:hook_require("scripts/ui/constant_elements/elements/notification_feed/constant_element_notification_feed_settings", function (settings)
@@ -474,7 +833,7 @@ mod:hook_require("scripts/ui/constant_elements/elements/notification_feed/consta
 end)
 
 mod:hook(CLASS.HudElementCombatFeed, "_get_unit_presentation_name", function(func, self, unit)
-    if mod:get("enable_combat_feed") then
+    if _enabled.combat_feed then
         local player_unit_spawn_manager = Managers.state.player_unit_spawn
         local player = unit and player_unit_spawn_manager:owner(unit)
 
@@ -499,12 +858,7 @@ end)
 
 -- Inventory
 
-mod:hook_safe(CLASS.InventoryBackgroundView, "_fetch_character_progression", function(self, player)
-    if not mod:get("enable_inventory") then
-        return
-    end
-
-    local widget = self._widgets_by_name.character_name
+local _modify_inventory_name = function(widget, player)
     local account_id = player:account_id()
     local account_name = mod.account_name(account_id)
 
@@ -514,13 +868,45 @@ mod:hook_safe(CLASS.InventoryBackgroundView, "_fetch_character_progression", fun
         local modified_name = modify_character_name(character_name, account_name, account_id, ref)
 
         widget.content.text = modified_name
+        widget.wru_modified = true
+        widget.wru_style = mod.current_style
+        widget.wru_revision = _name_revision
+    end
+end
+
+mod:hook_safe(CLASS.InventoryBackgroundView, "_set_player_profile_information", function(self, player)
+    if not _enabled.inventory then
+        return
+    end
+
+    local widget = self._widgets_by_name.character_name
+
+    widget.wru_modified = false
+    _modify_inventory_name(widget, player)
+end)
+
+mod:hook_safe(CLASS.InventoryBackgroundView, "update", function(self)
+    if not _enabled.inventory or not self._presentation_profile then
+        return
+    end
+
+    local widget = self._widgets_by_name.character_name
+
+    if widget.wru_modified and widget.wru_style == mod.current_style and widget.wru_revision == _name_revision then
+        return
+    end
+
+    local player = self._preview_player
+
+    if player and not player.__deleted then
+        _modify_inventory_name(widget, player)
     end
 end)
 
 -- Inspect Player
 
 mod:hook(CLASS.PlayerCharacterOptionsView, "_set_player_name", function(func, self, name, ...)
-    if mod:get("enable_inspect_player") then
+    if _enabled.inspect_player then
         local account_id = self._account_id
         local account_name = mod.account_name(account_id)
         local ref = "inspect_player"
@@ -536,7 +922,7 @@ end)
 -- Gourp Finder
 
 mod:hook_safe(CLASS.GroupFinderView, "_update_listed_group", function(self)
-    if not mod:get("enable_group_finder") then
+    if not _enabled.group_finder then
         return
     end
 
@@ -563,13 +949,14 @@ mod:hook_safe(CLASS.GroupFinderView, "_update_listed_group", function(self)
 end)
 
 local requests = {}
+local num_requests = 0
 
 mod:hook_safe(CLASS.GroupFinderView, "update", function(self)
-    if not mod:get("enable_group_finder") then
+    if not _enabled.group_finder then
         return
     end
 
-    for i = 1, #requests do
+    for i = 1, num_requests do
         local request = requests[i]
         local widget = request.widget
         local account_id = request.account_id
@@ -589,11 +976,12 @@ mod:hook_safe(CLASS.GroupFinderView, "update", function(self)
 end)
 
 mod:hook_safe(CLASS.GroupFinderView, "_populate_player_request_grid", function(self)
-    if not mod:get("enable_group_finder") then
+    if not _enabled.group_finder then
         return
     end
 
-    requests = {}
+    table.clear(requests)
+    num_requests = 0
 
     local grid = self._player_request_grid
     local widgets = grid and grid:widgets() or {}
@@ -606,7 +994,8 @@ mod:hook_safe(CLASS.GroupFinderView, "_populate_player_request_grid", function(s
             local widget_type = element.widget_type
 
             if widget_type == "player_request_entry" then
-                requests[#requests + 1] = {
+                num_requests = num_requests + 1
+                requests[num_requests] = {
                     widget = widget,
                     account_id = element.join_request.account_id
                 }
@@ -619,6 +1008,7 @@ mod:hook_safe(CLASS.GroupFinderView, "_populate_preview_grid", function(self)
     local grid = self._preview_grid
     local widgets = grid and grid:widgets() or {}
     local player_widgets = {}
+    local num_player_widgets = 0
     local members = nil
 
     for i = 1, #widgets do
@@ -631,13 +1021,14 @@ mod:hook_safe(CLASS.GroupFinderView, "_populate_preview_grid", function(self)
             if widget_type == "group" then
                 members = element.group.members
             elseif widget_type == "player_request_entry" then
-                player_widgets[#player_widgets + 1] = widget
+                num_player_widgets = num_player_widgets + 1
+                player_widgets[num_player_widgets] = widget
             end
         end
     end
 
-    if members and not table.is_empty(player_widgets) then
-        for i = 1, #player_widgets do
+    if members and num_player_widgets > 0 then
+        for i = 1, num_player_widgets do
             local widget = player_widgets[i]
             local member = members[i]
             local account_id = member.account_id
@@ -654,27 +1045,389 @@ mod:hook_safe(CLASS.GroupFinderView, "_populate_preview_grid", function(self)
     end
 end)
 
+-- Strike Team Invitation and Join Request
+
+local NAME_AND_LEVEL_FORMAT = "loc_social_menu_character_name_format"
+local GROUP_FINDER_ACCOUNT_ID = "00000000-0000-0000-0000-000000000000"
+
+-- description key -> where vanilla keeps the popup id and which target names it
+local PARTY_POPUPS = {
+    loc_social_party_invite_received_description = {
+        ref = "party_invite",
+        title_text = "loc_social_party_invite_received_header",
+        popups = "_invite_popups",
+        attempts = "wru_invite_attempts",
+    },
+    loc_party_request_to_join_description = {
+        ref = "party_join_request",
+        title_text = "loc_party_request_to_join_header",
+        popups = "_request_to_join_popups",
+        attempts = "wru_join_request_attempts",
+    },
+}
+
+-- reused by every name-and-level format, Localize reads it right away
+local _name_and_level_params = {
+    character_level = 0,
+    character_name = "",
+}
+
+-- invitation context (popup.data) -> what its player_name is built from
+-- bindings hold no reference to their popup or context, so the weak keys can be collected
+local _invite_bindings = setmetatable({}, { __mode = "k" })
+
+-- vanilla's player_name: name and level when the presence has a level, else the bare name
+local _format_name_and_level = function(name, level)
+    if not level then
+        return name
+    end
+
+    local params = _name_and_level_params
+
+    params.character_level = level
+    params.character_name = name
+
+    return Localize(NAME_AND_LEVEL_FORMAT, true, params)
+end
+
+-- an invitation is keyed by party, a join request by joiner
+local _start_invite_attempt = function(party_manager, attempts_key, key, account_id)
+    local attempts = party_manager[attempts_key]
+
+    if not attempts then
+        attempts = {}
+        party_manager[attempts_key] = attempts
+    end
+
+    local attempt = attempts[key]
+
+    if attempt then
+        attempt.outstanding = attempt.outstanding + 1
+
+        -- popups of one party carry no inviter, so pending inviters can't be told apart
+        if attempt.account_id ~= account_id then
+            attempt.ambiguous = true
+        end
+    else
+        attempts[key] = {
+            account_id = account_id,
+            outstanding = 1,
+            ambiguous = false,
+        }
+    end
+end
+
+-- an attempt ends in its popup, its in-mission notification or its rejected join permission
+local _finish_invite_attempt = function(attempts, key)
+    local attempt = attempts and attempts[key]
+
+    if not attempt then
+        return nil
+    end
+
+    local outstanding = attempt.outstanding - 1
+
+    attempt.outstanding = outstanding
+
+    if outstanding <= 0 then
+        attempts[key] = nil
+    end
+
+    return attempt
+end
+
+-- the popup is still the one vanilla shows for its party or joiner
+local _is_invite_mapped = function(binding)
+    local party_manager = Managers.party_immaterium
+    local popups = party_manager and party_manager[binding.popups]
+
+    return popups ~= nil and popups[binding.key] == binding.popup_id
+end
+
+local _prune_invite_bindings = function()
+    for data, binding in pairs(_invite_bindings) do
+        if not _is_invite_mapped(binding) then
+            _invite_bindings[data] = nil
+        end
+    end
+end
+
+-- always built from the raw snapshot, so suffixes never stack and account_only keeps the level
+local _build_invite_name = function(binding)
+    binding.settings_revision = _settings_revision
+    binding.name_revision = _name_revision
+    binding.has_account_name = false
+
+    local ref = binding.ref
+
+    if not _enabled[ref] then
+        return binding.base_name
+    end
+
+    local account_id = binding.account_id
+    local account_name = mod.account_name(account_id)
+
+    if not account_name then
+        return binding.base_name
+    end
+
+    binding.has_account_name = true
+
+    return _format_name_and_level(modify_character_name(binding.character_name, account_name, account_id, ref), binding.character_level)
+end
+
+-- only the enter animation sizes the window, so a changed description gets the size of that animation's last frame
+local _refresh_invite_description = function(handler, data, ui_renderer)
+    handler:_set_description_text(Localize(data.description_text, true, data.description_text_params))
+
+    local popup_height = handler:_update_popup_text_height(ui_renderer)
+    local widgets_by_name = handler._widgets_by_name
+    local background_style = widgets_by_name.popup_background.style
+    local texture_style = background_style.texture
+    local background_height = texture_style.size[2]
+    local background_limit = math_min(popup_height, background_height)
+    local uvs = texture_style.uvs
+
+    texture_style.size_addition[2] = background_limit - background_height
+    uvs[1][2] = 0
+    uvs[2][2] = background_limit / background_height
+    -- 26: what the animation adds to the terminal background
+    background_style.terminal.size_addition[2] = popup_height + 26
+    widgets_by_name.edge_bottom.offset[2] = popup_height * 0.5
+    widgets_by_name.edge_top.offset[2] = -popup_height * 0.5
+
+    handler:_force_update_scenegraph()
+end
+
+-- recorded before vanilla runs, since an already resolved presence shows the popup right away
+mod:hook(CLASS.PartyImmateriumManager, "_handle_immaterium_invite", function(func, self, party_id, invite_token, inviter_account_id)
+    if party_id and inviter_account_id and inviter_account_id ~= GROUP_FINDER_ACCOUNT_ID then
+        _start_invite_attempt(self, "wru_invite_attempts", party_id, inviter_account_id)
+
+        if _enabled.party_invite then
+            mod.account_name(inviter_account_id)
+        end
+    end
+
+    return func(self, party_id, invite_token, inviter_account_id)
+end)
+
+-- outside missions a join request always shows a popup, which may show inside this call
+mod:hook(CLASS.PartyImmateriumManager, "_request_to_join_popup", function(func, self, joiner_account_id)
+    if joiner_account_id then
+        _start_invite_attempt(self, "wru_join_request_attempts", joiner_account_id, joiner_account_id)
+
+        if _enabled.party_join_request then
+            mod.account_name(joiner_account_id)
+        end
+    end
+
+    return func(self, joiner_account_id)
+end)
+
+-- only a rejected join permission passes an answer code, and that attempt never shows a popup
+mod:hook_safe(CLASS.PartyImmateriumManager, "_decline_party_invite", function(self, party_id, invite_token, answer_code)
+    if answer_code ~= nil then
+        _finish_invite_attempt(self.wru_invite_attempts, party_id)
+    end
+end)
+
+-- in a mission the attempt ends in a notification, which keeps its vanilla text
+mod:hook_safe(CLASS.PartyImmateriumInviteNotificationHandler, "add_invite", function(self, party_id)
+    local party_manager = Managers.party_immaterium
+
+    if party_manager and party_manager._invite_notification_handler == self then
+        _finish_invite_attempt(party_manager.wru_invite_attempts, party_id)
+    end
+end)
+
+mod:hook_safe(CLASS.PartyImmateriumManager, "destroy", function(self)
+    for _, popup in pairs(PARTY_POPUPS) do
+        self[popup.attempts] = nil
+    end
+
+    table.clear(_invite_bindings)
+end)
+
+-- vanilla's callback has mapped the new popup id to its party or joiner by now, and the popup isn't presented yet
+mod:hook_safe(CLASS.UIManager, "event_show_ui_popup", function(self, data)
+    local party_popup = PARTY_POPUPS[data.description_text]
+
+    if not party_popup or data.title_text ~= party_popup.title_text then
+        return
+    end
+
+    local party_manager = Managers.party_immaterium
+    local popups = party_manager and party_manager[party_popup.popups]
+
+    if not popups then
+        return
+    end
+
+    local active_popups = self._active_popups
+    local popup_id
+
+    for i = 1, #active_popups do
+        local popup = active_popups[i]
+
+        if popup.data == data then
+            popup_id = popup.id
+
+            break
+        end
+    end
+
+    if not popup_id then
+        return
+    end
+
+    local key
+
+    for id, mapped_popup_id in pairs(popups) do
+        if mapped_popup_id == popup_id then
+            -- a popup id mapped twice can't be traced to its attempt
+            if key then
+                return
+            end
+
+            key = id
+        end
+    end
+
+    if not key then
+        return
+    end
+
+    local attempt = _finish_invite_attempt(party_manager[party_popup.attempts], key)
+
+    if not attempt or attempt.ambiguous then
+        return
+    end
+
+    local params = data.description_text_params
+    local base_name = params and params.player_name
+    local account_id = attempt.account_id
+    local presence_manager = Managers.presence
+    local presences = presence_manager and presence_manager._presences_by_account_id
+    local presence = presences and presences[account_id]
+
+    if not base_name or not presence then
+        return
+    end
+
+    local character_name = presence:character_name()
+    local profile = presence:character_profile()
+    local character_level = profile and profile.current_level
+
+    -- the presence must still give vanilla's name, otherwise it changed after the popup was built
+    if _format_name_and_level(character_name, character_level) ~= base_name then
+        return
+    end
+
+    _prune_invite_bindings()
+
+    local binding = {
+        popups = party_popup.popups,
+        key = key,
+        popup_id = popup_id,
+        ref = party_popup.ref,
+        account_id = account_id,
+        character_name = character_name,
+        character_level = character_level,
+        base_name = base_name,
+        shown_name = base_name,
+        settings_revision = 0,
+        name_revision = 0,
+        has_account_name = false,
+    }
+
+    _invite_bindings[data] = binding
+
+    local name = _build_invite_name(binding)
+
+    binding.shown_name = name
+    params.player_name = name
+end)
+
+-- a name that resolved while the popup waited behind another one is applied before vanilla localizes it
+mod:hook(CLASS.ConstantElementPopupHandler, "_setup_presentation", function(func, self, data, ui_renderer)
+    local binding = _invite_bindings[data]
+
+    if binding then
+        if _is_invite_mapped(binding) then
+            local name = _build_invite_name(binding)
+
+            binding.shown_name = name
+            data.description_text_params.player_name = name
+        else
+            _invite_bindings[data] = nil
+        end
+    end
+
+    return func(self, data, ui_renderer)
+end)
+
+-- the visible popup takes later or refined names once its enter animation has sized the window
+mod:hook_safe(CLASS.ConstantElementPopupHandler, "update", function(self, dt, t, ui_renderer)
+    local popup = self._active_popup
+
+    if not popup then
+        return
+    end
+
+    local data = popup.data
+    local binding = _invite_bindings[data]
+
+    if not binding or self._on_enter_anim_id then
+        return
+    end
+
+    if binding.settings_revision == _settings_revision and binding.name_revision == _name_revision
+        and (binding.has_account_name or not _enabled[binding.ref]) then
+        return
+    end
+
+    local name = _build_invite_name(binding)
+
+    if name == binding.shown_name then
+        return
+    end
+
+    if popup.closing or not _is_invite_mapped(binding) then
+        _invite_bindings[data] = nil
+
+        return
+    end
+
+    binding.shown_name = name
+    data.description_text_params.player_name = name
+    _refresh_invite_description(self, data, ui_renderer)
+end)
+
 -- ##############################
 -- Cycle Style
 -- ##############################
+
+local DISPLAY_STYLES = {
+    "character_first",
+    "account_first",
+    "character_only",
+    "account_only",
+}
+local NUM_DISPLAY_STYLES = #DISPLAY_STYLES
 
 mod.cycle_style = function()
     local ui_manager = Managers.ui
 
     if ui_manager and not ui_manager:chat_using_input() then
+        local current_style = mod.current_style
         local index = 1
-        local display_styles = {
-            "character_first",
-            "account_first",
-            "character_only",
-            "account_only",
-        }
 
-        for i, style in ipairs(display_styles) do
-            if mod.current_style == style then
+        for i = 1, NUM_DISPLAY_STYLES do
+            if current_style == DISPLAY_STYLES[i] then
                 index = i + 1
 
-                if index > #display_styles then
+                if index > NUM_DISPLAY_STYLES then
                     index = 1
                 end
 
@@ -682,7 +1435,7 @@ mod.cycle_style = function()
             end
         end
 
-        mod:set("display_style", display_styles[index], true)
+        mod:set("display_style", DISPLAY_STYLES[index], true)
 
         if mod:get("enable_cycle_notif") then
             mod:echo(mod:localize("current_style") .. mod:localize(mod.current_style))
@@ -701,7 +1454,7 @@ mod:hook_safe(CLASS.UIHud, "init", function()
 end)
 
 mod.on_setting_changed = function()
-    mod.current_style = mod:get("display_style")
+    _refresh_settings()
 end
 
 mod.on_game_state_changed = function(status, state_name)
@@ -713,8 +1466,19 @@ mod.on_game_state_changed = function(status, state_name)
             Managers.presence:get_presence(account_id)
         end
 
+        -- the next session asks again for the names it shows
+        _clear_queue()
+        -- pending invitation attempts stay, a permission check may still show their popup
+        _prune_invite_bindings()
+
         if mod.is_in_hub then
             mod.clear_account_names()
         end
     end
 end
+
+-- cache age = clock - cached_at
+mod:command("debug_who_are_you", "", function()
+    mod:info(string_format("clock: %.2f", _clock))
+    mod:dump(_resolutions, "resolutions", 2)
+end)
