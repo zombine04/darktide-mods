@@ -3,8 +3,8 @@ local mod = get_mod("debuff_indicator")
 mod._info = {
     title = "Debuff Indicator",
     author = "Zombine",
-    date = "2026/06/24",
-    version = "1.7.5"
+    date = "2026/12/08",
+    version = "1.7.6"
 }
 mod:info("Version " .. mod._info.version)
 

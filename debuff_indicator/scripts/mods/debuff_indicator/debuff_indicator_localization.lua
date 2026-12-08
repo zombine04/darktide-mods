@@ -6,18 +6,22 @@ mod.buff_names = {
     "bleed",
 	"bleed_long",
     "flamer_assault",
-    "rending_debuff",
+	"rending_debuff",
     "warp_fire",
 	"neurotoxin_interval_buff",
 	"neurotoxin_interval_buff2",
 	"neurotoxin_interval_buff3",
 	"exploding_toxin_interval_buff",
 	"phosphor_burn",
+	"holy",
+	"melting",
     -- Weapons/Blessings
     "increase_impact_received_while_staggered",
     "increase_damage_received_while_staggered",
     "power_maul_sticky_tick",
     "increase_damage_taken",
+	"stackable_hit_mass_reduction_debuff",
+	"combatsword_shield_p1_melee_attack_speed_and_damage_debuff",
     -- Psyker
 	"psyker_discharge_damage_debuff",
     "psyker_protectorate_spread_chain_lightning_interval_improved",
@@ -45,6 +49,8 @@ mod.buff_names = {
 	-- Cryptic
 	"cryptic_servo_skull_debuff",
 	"cryptic_overload_keystone_increase_damage_taken_debuff",
+	-- Dauntless
+	"dauntless_ability_banner_vs_monsters_damage_taken_multiplier",
     -- "stagger",
     -- "suppression",
 }
@@ -82,6 +88,7 @@ mod.mutators = {
     chaos_lesser_mutated_poxwalker = "chaos_poxwalker",
     chaos_mutated_poxwalker = "chaos_poxwalker",
     chaos_mutator_daemonhost = "chaos_daemonhost",
+	chaos_daemonhost_torment = "chaos_daemonhost",
     chaos_mutator_ritualist = "cultist_ritualist",
     cultist_mutant_mutator = "cultist_mutant",
 	renegade_flamer_mutator = "renegade_flamer",
@@ -366,6 +373,12 @@ local loc = {
         en = "Phosphor",
         ja = "フォスフォロス",
 	},
+    holy = {
+        en = "Sanctification",
+	},
+    melting = {
+        en = "Melting",
+	},
     power_maul_sticky_tick = {
         en = "Shock",
         ja = "電撃",
@@ -381,6 +394,12 @@ local loc = {
     },
     increase_damage_received_while_staggered = {
         en = Localize("loc_trait_bespoke_staggered_targets_receive_increased_damage_debuff")
+    },
+    stackable_hit_mass_reduction_debuff = {
+        en = Localize("loc_trait_bespoke_hit_mass_reduction_in_special_smoke")
+    },
+    combatsword_shield_p1_melee_attack_speed_and_damage_debuff = {
+        en = Localize("loc_trait_bespoke_enemy_melee_attack_speed_debuff_on_block")
     },
     psyker_biomancer_smite_vulnerable_debuff = {
         en = Localize("loc_talent_biomancer_smite_increases_non_warp_damage")
@@ -445,13 +464,15 @@ local loc = {
 	cryptic_overload_keystone_increase_damage_taken_debuff = {
 		en = Localize("loc_talent_cryptic_overload_keystone_bigger_explosion")
 	},
+	dauntless_ability_banner_vs_monsters_damage_taken_multiplier = {
+		en = Localize("loc_dauntless_ability_banner_vs_monsters_name")
+	},
     stagger = {
         en = Localize("loc_stagger")
     },
     suppression = {
         en = Localize("loc_weapon_stats_display_suppression")
     }
-
 }
 
 local options = table.clone(mod.buff_names)
