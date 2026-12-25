@@ -538,6 +538,8 @@ local _update_team_panels = function(self)
                     local level_text = mod.replace_level(player_name, true_levels, ref, true)
 
                     content.text = level_text
+                    -- Retained widgets are only redrawn when marked dirty.
+                    widget.dirty = true
                     panel.tl_modified = true
                     panel.tl_level_text = level_text
                     panel.tl_level_base_text = player_name
