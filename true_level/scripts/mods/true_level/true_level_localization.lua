@@ -567,6 +567,62 @@ local loc = {
         pl = "Pokazuje pozostałe ładunki wdrożenia zadania. Nie są pokazywane przy randze zadania 40, gdzie nie można ich już stracić. Ładunki innych graczy są dostępne tylko wtedy, gdy również używają True Level.",
         ["pt-br"] = "Mostra as cargas de implementação restantes da tarefa. Elas não são mostradas no ranque de tarefa 40, onde não podem mais ser perdidas. As cargas de outros jogadores só ficam disponíveis se eles também usarem o True Level.",
     },
+    enable_havoc_missions = {
+        en = "Show Completed Havoc Missions",
+        ja = "クリア済みハヴォックミッション数を表示する",
+        ["zh-cn"] = "显示已完成的浩劫任务数",
+        ["zh-tw"] = "顯示已完成的浩劫任務數",
+        ru = "Показывать число выполненных заданий «Верной смерти»",
+        de = "Abgeschlossene Verwüstungsmissionen anzeigen",
+        es = "Mostrar misiones de pandemonio completadas",
+        fr = "Afficher les missions de dévastation terminées",
+        it = "Mostra missioni Scompiglio completate",
+        ko = "완료한 파괴 미션 수 표시",
+        pl = "Pokaż ukończone misje spustoszenia",
+        ["pt-br"] = "Mostrar missões de Devastação concluídas",
+    },
+    havoc_missions_icon = {
+        en = "Completed Havoc Missions Icon",
+        ja = "クリア済みハヴォックミッション数アイコン",
+        ["zh-cn"] = "已完成浩劫任务数图标",
+        ["zh-tw"] = "已完成浩劫任務數圖示",
+        ru = "Значок числа выполненных заданий «Верной смерти»",
+        de = "Symbol für abgeschlossene Verwüstungsmissionen",
+        es = "Icono de misiones de pandemonio completadas",
+        fr = "Icône des missions de dévastation terminées",
+        it = "Icona missioni Scompiglio completate",
+        ko = "완료한 파괴 미션 수 아이콘",
+        pl = "Ikona ukończonych misji spustoszenia",
+        ["pt-br"] = "Ícone de missões de Devastação concluídas",
+    },
+    havoc_missions_color = {
+        en = "Completed Havoc Missions Color",
+        ja = "クリア済みハヴォックミッション数の色",
+        ["zh-cn"] = "已完成浩劫任务数颜色",
+        ["zh-tw"] = "已完成浩劫任務數顏色",
+        ru = "Цвет числа выполненных заданий «Верной смерти»",
+        de = "Farbe für abgeschlossene Verwüstungsmissionen",
+        es = "Color de misiones de pandemonio completadas",
+        fr = "Couleur des missions de dévastation terminées",
+        it = "Colore missioni Scompiglio completate",
+        ko = "완료한 파괴 미션 수 색상",
+        pl = "Kolor ukończonych misji spustoszenia",
+        ["pt-br"] = "Cor de missões de Devastação concluídas",
+    },
+    havoc_missions_desc = {
+        en = "Show how many Havoc missions a player has won with all characters combined. A count of 0 is not shown. Other players' counts are only available if they also run True Level or Havoc Tally. Your own count is shared with other True Level users even while this option is off.",
+        ja = "全キャラクター合計でクリアしたハヴォックミッションの数を表示します。0の場合は表示されません。他のプレイヤーの数は、そのプレイヤーがTrue LevelまたはHavoc Tallyを利用している場合のみ表示されます。自分の数は、この設定がオフでも他のTrue Level利用者に共有されます。",
+        ["zh-cn"] = "显示玩家所有角色合计获胜的浩劫任务数。为 0 时不显示。其他玩家的数量仅在其也使用 True Level 或 Havoc Tally 时可用。即使关闭此选项，你自己的数量仍会分享给其他 True Level 用户。",
+        ["zh-tw"] = "顯示玩家所有角色合計獲勝的浩劫任務數。為 0 時不會顯示。其他玩家的數量僅在對方也使用 True Level 或 Havoc Tally 時可用。即使關閉此選項，你自己的數量仍會分享給其他 True Level 使用者。",
+        ru = "Показывает, сколько заданий «Верной смерти» игрок успешно выполнил всеми персонажами вместе. Значение 0 не отображается. Данные других игроков доступны, только если они тоже используют True Level или Havoc Tally. Ваше число передаётся другим пользователям True Level, даже если эта настройка выключена.",
+        de = "Zeigt, wie viele Verwüstungsmissionen ein Spieler mit allen Charakteren zusammen gewonnen hat. Der Wert 0 wird nicht angezeigt. Die Werte anderer Spieler sind nur verfügbar, wenn sie ebenfalls True Level oder Havoc Tally verwenden. Dein eigener Wert wird mit anderen True-Level-Nutzern geteilt, auch wenn diese Option ausgeschaltet ist.",
+        es = "Muestra cuántas misiones de pandemonio ha ganado un jugador en total con todos sus personajes. El valor 0 no se muestra. Los valores de otros jugadores solo están disponibles si también usan True Level o Havoc Tally. Tu propio valor se comparte con otros usuarios de True Level aunque esta opción esté desactivada.",
+        fr = "Affiche le nombre total de missions de dévastation qu'un joueur a gagnées avec tous ses personnages. La valeur 0 n'est pas affichée. Les valeurs des autres joueurs ne sont disponibles que s'ils utilisent aussi True Level ou Havoc Tally. Votre propre valeur est partagée avec les autres utilisateurs de True Level, même si cette option est désactivée.",
+        it = "Mostra quante missioni Scompiglio un giocatore ha vinto in totale con tutti i personaggi. Il valore 0 non viene mostrato. I valori degli altri giocatori sono disponibili solo se usano anche True Level o Havoc Tally. Il tuo valore viene condiviso con gli altri utenti di True Level anche se questa opzione è disattivata.",
+        ko = "플레이어가 모든 캐릭터로 승리한 파괴 미션 수의 합계를 표시합니다. 0은 표시되지 않습니다. 다른 플레이어의 수는 해당 플레이어도 True Level 또는 Havoc Tally를 사용하는 경우에만 표시됩니다. 이 옵션이 꺼져 있어도 자신의 수는 다른 True Level 사용자에게 공유됩니다.",
+        pl = "Pokazuje, ile misji spustoszenia gracz wygrał łącznie wszystkimi postaciami. Wartość 0 nie jest pokazywana. Wartości innych graczy są dostępne tylko wtedy, gdy również używają True Level lub Havoc Tally. Twoja własna wartość jest udostępniana innym użytkownikom True Level, nawet gdy ta opcja jest wyłączona.",
+        ["pt-br"] = "Mostra quantas missões de Devastação um jogador venceu com todos os personagens somados. O valor 0 não é mostrado. Os valores de outros jogadores só ficam disponíveis se eles também usarem o True Level ou o Havoc Tally. Seu próprio valor é compartilhado com outros usuários do True Level mesmo com esta opção desativada.",
+    },
     separator = {
         en = "Separator",
         ja = "区切り文字",
@@ -898,6 +954,9 @@ for i, ele in pairs(mod._elements) do
     _add_child_loc("havoc_assignment_icon", ele)
     _add_child_loc("havoc_assignment_color", ele)
     _add_child_loc("enable_havoc_assignment_charges", ele)
+    _add_child_loc("enable_havoc_missions", ele)
+    _add_child_loc("havoc_missions_icon", ele)
+    _add_child_loc("havoc_missions_color", ele)
     _add_child_loc("separator", ele)
 end
 

@@ -177,6 +177,26 @@ local data = {
                         },
                     },
                     {
+                        setting_id = "enable_havoc_missions",
+                        type = "checkbox",
+                        default_value = false,
+                        tooltip = "havoc_missions_desc",
+                        sub_widgets = {
+                            {
+                                setting_id = "havoc_missions_icon",
+                                type = "dropdown",
+                                default_value = mod._symbols.penance,
+                                options = table.clone(option_tables.symbol),
+                            },
+                            {
+                                setting_id = "havoc_missions_color",
+                                type = "dropdown",
+                                default_value = "default",
+                                options = table.clone(option_tables.color),
+                            },
+                        },
+                    },
+                    {
                         setting_id = "separator",
                         type = "dropdown",
                         default_value = " ",
@@ -298,6 +318,27 @@ for i, ele in ipairs(mod._elements) do
                         default_value = "use_global",
                         tooltip = "havoc_assignment_charges_desc",
                         options = get_child_options("toggle"),
+                    },
+                },
+            },
+            {
+                setting_id = "enable_havoc_missions_" .. ele,
+                type = "dropdown",
+                default_value = "use_global",
+                tooltip = "havoc_missions_desc",
+                options = get_child_options("toggle"),
+                sub_widgets = {
+                    {
+                        setting_id = "havoc_missions_icon_" .. ele,
+                        type = "dropdown",
+                        default_value = "use_global",
+                        options = get_child_options("symbol"),
+                    },
+                    {
+                        setting_id = "havoc_missions_color_" .. ele,
+                        type = "dropdown",
+                        default_value = "use_global",
+                        options = get_child_options("color"),
                     },
                 },
             },
