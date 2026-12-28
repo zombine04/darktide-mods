@@ -25,6 +25,11 @@ mod._havoc_assignment_shared = mod:persistent_table("havoc_assignment_shared")
 mod._havoc_assignment_shared_raw = mod:persistent_table("havoc_assignment_shared_raw")
 mod._havoc_assignment_local = nil
 mod._havoc_assignment_published = nil
+mod._havoc_missions_shared = mod:persistent_table("havoc_missions_shared")
+mod._havoc_missions_shared_raw = mod:persistent_table("havoc_missions_shared_raw")
+mod._havoc_missions_local = nil
+mod._havoc_missions_account_id = nil
+mod._havoc_missions_published = nil
 mod._xp_settings = mod:persistent_table("xp_settings")
 mod._xp_promise = nil
 mod._xp_failures = 0
@@ -350,7 +355,20 @@ local _is_local_account = function(account_id)
     return player and player:account_id() == account_id
 end
 
+local _push_presence_key = function(key)
+    local presence_manager = Managers.presence
+
+    if presence_manager and type(presence_manager._update_my_presence) == "function" then
+        pcall(presence_manager._update_my_presence, presence_manager, { [key] = true })
+    end
+end
+
 local _publish_havoc_assignment = function(clear)
+    -- A late backend response must not count as published while the hook that sends it is off.
+    if not clear and not mod:is_enabled() then
+        return
+    end
+
     local value = ""
     local assignment = mod._havoc_assignment_local
 
@@ -365,12 +383,7 @@ local _publish_havoc_assignment = function(clear)
     end
 
     mod._havoc_assignment_published = value
-
-    local presence_manager = Managers.presence
-
-    if presence_manager and type(presence_manager._update_my_presence) == "function" then
-        pcall(presence_manager._update_my_presence, presence_manager, { [SHARE_KEY] = true })
-    end
+    _push_presence_key(SHARE_KEY)
 end
 
 local _decode_shared_havoc_assignment = function(raw)
@@ -667,6 +680,9 @@ local RESOLVED_SETTING_IDS = {
     "havoc_assignment_icon",
     "havoc_assignment_color",
     "enable_havoc_assignment_charges",
+    "enable_havoc_missions",
+    "havoc_missions_icon",
+    "havoc_missions_color",
     "separator",
 }
 
@@ -705,6 +721,121 @@ local _refresh_settings = function()
 end
 
 _refresh_settings()
+
+-- ############################################################
+-- Completed Havoc Missions
+-- ############################################################
+
+local HAVOC_MISSIONS_STAT = "havoc_missions"
+local HAVOC_MISSIONS_SHARE_KEY = "true_level_havoc_win_count"
+local HAVOC_MISSIONS_WITHDRAWN = "none"
+local HAVOC_MISSIONS_MAX_DIGITS = 6
+local HAVOC_MISSIONS_POLL_INTERVAL = 2
+-- Published by the Havoc Tally add-on. True Level only reads it.
+local HAVOC_TALLY_SHARE_KEY = "havoc_tally"
+local LOCAL_STATS_USER = 1
+
+local _havoc_missions_poll_countdown = 0
+
+local _desync_havoc_missions = function()
+    local elements = mod._elements
+
+    for i = 1, #elements do
+        local element = elements[i]
+
+        if _get_settings(element).enable_havoc_missions then
+            mod._synced[element] = false
+        end
+    end
+end
+
+local _publish_havoc_missions = function(withdraw)
+    local count = not withdraw and mod._havoc_missions_local
+    local value = count and tostring(count) or nil
+
+    if value == mod._havoc_missions_published then
+        return
+    end
+
+    mod._havoc_missions_published = value or HAVOC_MISSIONS_WITHDRAWN
+    _push_presence_key(HAVOC_MISSIONS_SHARE_KEY)
+    -- A withdrawn key is sent once and then left out of later presence streams.
+    mod._havoc_missions_published = value
+end
+
+local _update_local_havoc_missions = function()
+    local stats = Managers.stats
+    local user = stats and stats._users[LOCAL_STATS_USER]
+    local account_id = user and user.account_id
+    local count = nil
+
+    if user and user.saved_data and user.state ~= "pulling" then
+        count = stats:read_user_stat(LOCAL_STATS_USER, HAVOC_MISSIONS_STAT)
+    elseif account_id == mod._havoc_missions_account_id then
+        -- The stats read as 0 until they are loaded, so keep the last count.
+        count = mod._havoc_missions_local
+    end
+
+    if count == mod._havoc_missions_local and account_id == mod._havoc_missions_account_id then
+        return
+    end
+
+    mod._havoc_missions_local = count
+    mod._havoc_missions_account_id = account_id
+    _publish_havoc_missions()
+    _desync_havoc_missions()
+end
+
+local _decode_shared_havoc_missions = function(raw)
+    if type(raw) ~= "string" or #raw > HAVOC_MISSIONS_MAX_DIGITS or not raw:match("^%d+$") then
+        return nil
+    end
+
+    return tonumber(raw)
+end
+
+local _update_shared_havoc_missions = function(presence, account_id, is_level_known)
+    if not account_id then
+        return
+    end
+
+    local raw = presence:_key_value_string(HAVOC_MISSIONS_SHARE_KEY)
+
+    if not raw or raw == "" or raw == HAVOC_MISSIONS_WITHDRAWN then
+        raw = presence:_key_value_string(HAVOC_TALLY_SHARE_KEY)
+    end
+
+    local shared_raw = mod._havoc_missions_shared_raw
+
+    if raw == shared_raw[account_id] then
+        return
+    end
+
+    shared_raw[account_id] = raw
+
+    local shared = mod._havoc_missions_shared
+    local previous = shared[account_id]
+    local count = _decode_shared_havoc_missions(raw)
+
+    if count == previous then
+        return
+    end
+
+    shared[account_id] = count
+
+    -- A level that was unknown until now has not been drawn without the count.
+    if previous or is_level_known then
+        _desync_havoc_missions()
+    end
+end
+
+local _get_havoc_missions = function(account_id)
+    if account_id == mod._havoc_missions_account_id then
+        return mod._havoc_missions_local
+    end
+
+    return mod._havoc_missions_shared[account_id]
+end
 
 local string_find = string.find
 local string_gsub = string.gsub
@@ -767,6 +898,12 @@ local levels = {
         color_id = "havoc_assignment_color",
         val = "",
         merged = false
+    },
+    {
+        key = "havoc_missions",
+        symbol_key = "havoc_missions_custom",
+        color_id = "havoc_missions_color",
+        val = ""
     }
 }
 
@@ -958,6 +1095,16 @@ local _replace_level = function(text, true_levels, reference, need_adding)
 
             mod._symbols.havoc_assignment_custom = settings.havoc_assignment_icon
             levels[4].val = assignment_text
+        end
+    end
+
+    if settings.enable_havoc_missions then
+        local account_id = true_levels.account_id
+        local havoc_missions = account_id and _get_havoc_missions(account_id)
+
+        if havoc_missions and havoc_missions > 0 then
+            mod._symbols.havoc_missions_custom = settings.havoc_missions_icon
+            levels[5].val = havoc_missions
         end
     end
 
@@ -1215,19 +1362,25 @@ mod:hook_safe(CLASS.PresenceEntryImmaterium, "update_with", function(self, new_e
 
     if key_values then
         _update_shared_havoc_assignment(self, new_entry.account_id)
+        _update_shared_havoc_missions(self, new_entry.account_id, cached_levels ~= nil)
     end
 end)
 
 -- ############################################################
--- Share Havoc Assignment
+-- Share Havoc Assignment And Missions
 -- ############################################################
 
 mod:hook(CLASS.PresenceEntryMyself, "create_key_values", function(func, self, white_list)
     local key_values = func(self, white_list)
     local published = mod._havoc_assignment_published
+    local published_missions = mod._havoc_missions_published
 
     if published and (not white_list or white_list[SHARE_KEY]) then
         key_values[SHARE_KEY] = published
+    end
+
+    if published_missions and (not white_list or white_list[HAVOC_MISSIONS_SHARE_KEY]) then
+        key_values[HAVOC_MISSIONS_SHARE_KEY] = published_missions
     end
 
     return key_values
@@ -1273,7 +1426,7 @@ mod.on_setting_changed = function(id)
     mod.desync_all()
 end
 
-mod.update = function()
+mod.update = function(dt)
     local xp_retry_at = mod._xp_retry_at
 
     if xp_retry_at and _now() >= xp_retry_at then
@@ -1291,14 +1444,30 @@ mod.update = function()
 
         _wru_was_enabled = wru_enabled
     end
+
+    _havoc_missions_poll_countdown = _havoc_missions_poll_countdown - dt
+
+    if _havoc_missions_poll_countdown <= 0 then
+        _havoc_missions_poll_countdown = HAVOC_MISSIONS_POLL_INTERVAL
+
+        if mod:is_enabled() then
+            _update_local_havoc_missions()
+        end
+    end
 end
 
 mod.on_enabled = function()
     _publish_havoc_assignment()
+    _publish_havoc_missions()
     mod.desync_all()
 end
 
 mod.on_disabled = function()
+    -- DMF has already switched the hooks off here, but this one adds the values
+    -- to the presence update that withdraws them.
+    mod:hook_enable(CLASS.PresenceEntryMyself, "create_key_values")
     _publish_havoc_assignment(true)
+    _publish_havoc_missions(true)
+    mod:hook_disable(CLASS.PresenceEntryMyself, "create_key_values")
     mod.restore_party_invite()
 end
