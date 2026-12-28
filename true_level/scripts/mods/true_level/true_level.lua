@@ -4,7 +4,7 @@ mod._info = {
     title = "True Level",
     author = "Zombine & LucLeto",
     date = "2026/12/28",
-    version = "1.13.1",
+    version = "1.14.0",
 }
 mod:info("Version " .. mod._info.version)
 
