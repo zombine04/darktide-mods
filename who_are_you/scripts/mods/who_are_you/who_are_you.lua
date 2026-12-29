@@ -970,6 +970,18 @@ local _add_account_name = function(widget, account_id)
     end
 end
 
+-- vanilla writes the character name once, and leaves it empty while the player's presence is not loaded
+local _fill_in_character_name = function(widget, account_id)
+    local player_info = Managers.data_service.social:get_player_info_by_account_id(account_id)
+    local character_name = player_info:character_name()
+
+    if character_name ~= "" then
+        widget.content.character_name = character_name
+        widget.wru_name_missing = false
+        widget.wru_modified = false
+    end
+end
+
 mod:hook_safe(CLASS.GroupFinderView, "update", function(self)
     if not _enabled.group_finder then
         return
@@ -985,10 +997,15 @@ mod:hook_safe(CLASS.GroupFinderView, "update", function(self)
     if self._previewed_group_id then
         for i = 1, num_preview_rows do
             local widget = preview_rows[i]
-
             -- a row's position does not match group.members: vanilla lists members more than once
             -- and shows no row for those without presence data
-            _add_account_name(widget, widget.content.element.account_id)
+            local account_id = widget.content.element.account_id
+
+            if widget.wru_name_missing then
+                _fill_in_character_name(widget, account_id)
+            end
+
+            _add_account_name(widget, account_id)
         end
     end
 end)
@@ -1037,6 +1054,7 @@ mod:hook_safe(CLASS.GroupFinderView, "_populate_preview_grid", function(self)
         if element and element.widget_type == "player_request_entry" then
             num_preview_rows = num_preview_rows + 1
             preview_rows[num_preview_rows] = widget
+            widget.wru_name_missing = widget.content.character_name == ""
         end
     end
 end)
