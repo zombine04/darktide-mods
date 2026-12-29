@@ -533,7 +533,8 @@ local _update_team_panels = function(self)
                 if true_levels then
                     local widget = panel._widgets_by_name.player_name
                     local content = widget.content
-                    local container_size = widget.style.text.size
+                    local text_style = widget.style.text
+                    local container_size = text_style.size
                     local player_name = content.text
                     local level_text = mod.replace_level(player_name, true_levels, ref, true)
 
@@ -547,6 +548,10 @@ local _update_team_panels = function(self)
                     if container_size then
                         container_size[1] = 500
                     end
+
+                    -- In the hub the own panel has no size, and Who Are You resets the size
+                    -- of the others on every update. The addition works for both.
+                    text_style.size_addition = mod._is_in_hub and mod._hub_name_size_addition or nil
 
                     mod.debug.rendered(panel, character_id, ref)
                 end

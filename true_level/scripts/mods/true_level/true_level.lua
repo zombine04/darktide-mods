@@ -25,11 +25,10 @@ mod._havoc_assignment_shared = mod:persistent_table("havoc_assignment_shared")
 mod._havoc_assignment_shared_raw = mod:persistent_table("havoc_assignment_shared_raw")
 mod._havoc_assignment_local = nil
 mod._havoc_assignment_published = nil
-mod._havoc_missions_shared = mod:persistent_table("havoc_missions_shared")
-mod._havoc_missions_shared_raw = mod:persistent_table("havoc_missions_shared_raw")
-mod._havoc_missions_local = nil
-mod._havoc_missions_account_id = nil
-mod._havoc_missions_published = nil
+mod._account_characters = mod:persistent_table("account_characters")
+mod._account_characters_promise = nil
+mod._account_characters_outdated = true
+mod._account_characters_retry_at = nil
 mod._xp_settings = mod:persistent_table("xp_settings")
 mod._xp_promise = nil
 mod._xp_failures = 0
@@ -670,6 +669,9 @@ local RESOLVED_SETTING_IDS = {
     "prioritize_other_levels",
     "level_icon",
     "level_color",
+    "enable_account_level",
+    "account_level_icon",
+    "account_level_color",
     "enable_prestige_level",
     "prestige_level_icon",
     "prestige_level_color",
@@ -708,6 +710,8 @@ local _get_settings = function(reference)
     return _resolved_settings[reference] or _resolve_settings(reference)
 end
 
+mod._hub_name_size_addition = { 0, 0 }
+
 local _refresh_settings = function()
     local elements = mod._elements
 
@@ -718,123 +722,308 @@ local _refresh_settings = function()
     mod._player_salvage_style = mod:get("player_salvage_style")
     mod._player_salvage_color = mod:get("player_salvage_color")
     mod._nameplate_display_location = mod:get("nameplate_display_location")
+    mod._hub_name_size_addition[1] = mod:get("hub_name_extra_width")
 end
 
 _refresh_settings()
 
 -- ############################################################
--- Completed Havoc Missions
+-- Account Level
 -- ############################################################
 
-local HAVOC_MISSIONS_STAT = "havoc_missions"
-local HAVOC_MISSIONS_SHARE_KEY = "true_level_havoc_win_count"
-local HAVOC_MISSIONS_WITHDRAWN = "none"
-local HAVOC_MISSIONS_MAX_DIGITS = 6
-local HAVOC_MISSIONS_POLL_INTERVAL = 2
--- Published by the Havoc Tally add-on. True Level only reads it.
-local HAVOC_TALLY_SHARE_KEY = "havoc_tally"
+local ACCOUNT_CHARACTERS_RETRY_DELAY = 30
+
+local _store_account_characters = function(account_id, characters, characters_progression)
+    local progression_by_id = {}
+
+    for i = 1, #characters_progression do
+        local progression = characters_progression[i]
+
+        progression_by_id[progression.id] = progression
+    end
+
+    -- The character list decides which characters exist.
+    local list = {}
+
+    for i = 1, #characters do
+        local character_id = characters[i].id
+
+        list[i] = {
+            id = character_id,
+            progression = progression_by_id[character_id],
+        }
+    end
+
+    local account_characters = mod._account_characters
+
+    account_characters.account_id = account_id
+    account_characters.list = list
+end
+
+local _request_account_characters = function(account_id)
+    local backend_interfaces = Managers.backend.interfaces
+    local characters_promise = backend_interfaces.characters:fetch()
+    local progression_promise = backend_interfaces.progression:get_entity_type_progression("character")
+    local promise = Promise.all(characters_promise, progression_promise)
+
+    mod._account_characters_promise = promise
+    mod._account_characters_outdated = false
+    mod._fetch_xp_settings()
+
+    promise:next(function(results)
+        if mod._account_characters_promise ~= promise then
+            return
+        end
+
+        local characters, characters_progression = unpack(results, 1, 2)
+
+        _store_account_characters(account_id, characters, characters_progression)
+        mod._account_characters_promise = nil
+    end):catch(function(e)
+        if mod._account_characters_promise ~= promise then
+            return
+        end
+
+        mod._account_characters_promise = nil
+        mod._account_characters_outdated = true
+        mod._account_characters_retry_at = _now() + ACCOUNT_CHARACTERS_RETRY_DELAY
+        mod.debug.dump(e, "account_characters", 3)
+    end)
+end
+
+-- mod._self is not enough for the sum: it lacks characters while the character
+-- select screen was not open, and it keeps deleted ones.
+local _refresh_account_characters = function(account_id)
+    if mod._account_characters_promise then
+        return
+    end
+
+    if not mod._account_characters_outdated and mod._account_characters.account_id == account_id then
+        return
+    end
+
+    local retry_at = mod._account_characters_retry_at
+
+    if retry_at and _now() < retry_at then
+        return
+    end
+
+    _request_account_characters(account_id)
+end
+
+-- Drops an open request as well: its answer can be outdated, and it is never
+-- answered when a sign-out has canceled it.
+local _expire_account_characters = function()
+    mod._account_characters_promise = nil
+    mod._account_characters_outdated = true
+end
+
+local _get_character_level = function(character)
+    local level = character.level
+
+    if not level then
+        local progression = character.progression
+        local true_levels = progression and _populate_data(progression)
+
+        -- The game treats a character without progression as level 1.
+        level = true_levels and (true_levels.true_level or true_levels.current_level) or 1
+    end
+
+    -- The played character is refreshed more often than the list.
+    local cached_levels = mod._self[character.id]
+
+    if cached_levels then
+        level = math.max(level, cached_levels.true_level or cached_levels.current_level)
+    end
+
+    character.level = level
+
+    return level
+end
+
+-- Returns the own account and its level, or no level while a part of the sum is missing.
+local _read_account_level = function()
+    local player = Managers.player:local_player_safe(1)
+    local account_id = player and player:account_id()
+
+    if not account_id then
+        return nil, nil
+    end
+
+    _refresh_account_characters(account_id)
+
+    local account_characters = mod._account_characters
+
+    if account_characters.account_id ~= account_id or table.is_empty(mod._xp_settings) then
+        return account_id, nil
+    end
+
+    local list = account_characters.list
+    local account_level = 0
+
+    for i = 1, #list do
+        account_level = account_level + _get_character_level(list[i])
+    end
+
+    return account_id, account_level
+end
+
+-- ############################################################
+-- Shared Numbers
+-- ############################################################
+
+-- One whole number per account: the account level and the completed Havoc
+-- missions. The own number is read locally and published in the own presence, the
+-- numbers of other players come from their presence.
+
+local SHARED_NUMBER_WITHDRAWN = "none"
+local SHARED_NUMBER_MAX_DIGITS = 6
+local SHARED_NUMBERS_POLL_INTERVAL = 2
 local LOCAL_STATS_USER = 1
 
-local _havoc_missions_poll_countdown = 0
+local _shared_numbers_poll_countdown = 0
 
-local _desync_havoc_missions = function()
+-- Returns the own account and its count, or no count while the stats are not loaded.
+local _read_havoc_missions = function()
+    local stats = Managers.stats
+    local user = stats and stats._users[LOCAL_STATS_USER]
+
+    if not user then
+        return nil, nil
+    end
+
+    -- The stats read as 0 until they are loaded.
+    if not user.saved_data or user.state == "pulling" then
+        return user.account_id, nil
+    end
+
+    return user.account_id, stats:read_user_stat(LOCAL_STATS_USER, "havoc_missions")
+end
+
+local ACCOUNT_LEVEL = {
+    share_key = "true_level_account_level",
+    setting_id = "enable_account_level",
+    read_local = _read_account_level,
+    shared = mod:persistent_table("account_level_shared"),
+}
+
+local HAVOC_MISSIONS = {
+    share_key = "true_level_havoc_win_count",
+    -- Published by the Havoc Tally add-on. True Level only reads it.
+    fallback_share_key = "havoc_tally",
+    setting_id = "enable_havoc_missions",
+    read_local = _read_havoc_missions,
+    shared = mod:persistent_table("havoc_missions_shared"),
+}
+
+local SHARED_NUMBERS = {
+    ACCOUNT_LEVEL,
+    HAVOC_MISSIONS,
+}
+local NUM_SHARED_NUMBERS = #SHARED_NUMBERS
+
+-- only read from outside, to check the numbers in the game
+mod._shared_numbers = SHARED_NUMBERS
+
+local _desync_shared_number = function(number)
     local elements = mod._elements
+    local setting_id = number.setting_id
 
     for i = 1, #elements do
         local element = elements[i]
 
-        if _get_settings(element).enable_havoc_missions then
+        if _get_settings(element)[setting_id] then
             mod._synced[element] = false
         end
     end
 end
 
-local _publish_havoc_missions = function(withdraw)
-    local count = not withdraw and mod._havoc_missions_local
-    local value = count and tostring(count) or nil
+local _publish_shared_number = function(number, withdraw)
+    local local_value = not withdraw and number.local_value
+    local value = local_value and tostring(local_value) or nil
 
-    if value == mod._havoc_missions_published then
+    if value == number.published then
         return
     end
 
-    mod._havoc_missions_published = value or HAVOC_MISSIONS_WITHDRAWN
-    _push_presence_key(HAVOC_MISSIONS_SHARE_KEY)
+    number.published = value or SHARED_NUMBER_WITHDRAWN
+    _push_presence_key(number.share_key)
     -- A withdrawn key is sent once and then left out of later presence streams.
-    mod._havoc_missions_published = value
+    number.published = value
 end
 
-local _update_local_havoc_missions = function()
-    local stats = Managers.stats
-    local user = stats and stats._users[LOCAL_STATS_USER]
-    local account_id = user and user.account_id
-    local count = nil
-
-    if user and user.saved_data and user.state ~= "pulling" then
-        count = stats:read_user_stat(LOCAL_STATS_USER, HAVOC_MISSIONS_STAT)
-    elseif account_id == mod._havoc_missions_account_id then
-        -- The stats read as 0 until they are loaded, so keep the last count.
-        count = mod._havoc_missions_local
+local _publish_shared_numbers = function(withdraw)
+    for i = 1, NUM_SHARED_NUMBERS do
+        _publish_shared_number(SHARED_NUMBERS[i], withdraw)
     end
+end
 
-    if count == mod._havoc_missions_local and account_id == mod._havoc_missions_account_id then
+local _update_local_number = function(number)
+    local account_id, value = number.read_local()
+
+    -- A number that is not known right now keeps its last value for the same account.
+    if account_id == number.account_id and (value == nil or value == number.local_value) then
         return
     end
 
-    mod._havoc_missions_local = count
-    mod._havoc_missions_account_id = account_id
-    _publish_havoc_missions()
-    _desync_havoc_missions()
+    number.local_value = value
+    number.account_id = account_id
+    _publish_shared_number(number)
+    _desync_shared_number(number)
 end
 
-local _decode_shared_havoc_missions = function(raw)
-    if type(raw) ~= "string" or #raw > HAVOC_MISSIONS_MAX_DIGITS or not raw:match("^%d+$") then
+local _decode_shared_number = function(raw)
+    if type(raw) ~= "string" or #raw > SHARED_NUMBER_MAX_DIGITS or not raw:match("^%d+$") then
         return nil
     end
 
     return tonumber(raw)
 end
 
-local _update_shared_havoc_missions = function(presence, account_id, is_level_known)
-    if not account_id then
-        return
+local _update_shared_number = function(number, presence, account_id, is_level_known)
+    local value = _decode_shared_number(presence:_key_value_string(number.share_key))
+    local fallback_share_key = number.fallback_share_key
+
+    if not value and fallback_share_key then
+        value = _decode_shared_number(presence:_key_value_string(fallback_share_key))
     end
 
-    local raw = presence:_key_value_string(HAVOC_MISSIONS_SHARE_KEY)
-
-    if not raw or raw == "" or raw == HAVOC_MISSIONS_WITHDRAWN then
-        raw = presence:_key_value_string(HAVOC_TALLY_SHARE_KEY)
-    end
-
-    local shared_raw = mod._havoc_missions_shared_raw
-
-    if raw == shared_raw[account_id] then
-        return
-    end
-
-    shared_raw[account_id] = raw
-
-    local shared = mod._havoc_missions_shared
+    local shared = number.shared
     local previous = shared[account_id]
-    local count = _decode_shared_havoc_missions(raw)
 
-    if count == previous then
+    if value == previous then
         return
     end
 
-    shared[account_id] = count
+    shared[account_id] = value
 
-    -- A level that was unknown until now has not been drawn without the count.
+    -- A level that was unknown until now has not been drawn without the number.
     if previous or is_level_known then
-        _desync_havoc_missions()
+        _desync_shared_number(number)
     end
 end
 
-local _get_havoc_missions = function(account_id)
-    if account_id == mod._havoc_missions_account_id then
-        return mod._havoc_missions_local
+local _update_shared_numbers = function(presence, account_id, is_level_known)
+    local entry = presence._immaterium_entry
+
+    -- A newer presence replaces the whole entry, so each entry is read only once.
+    if not account_id or entry == presence.tl_shared_numbers_entry then
+        return
     end
 
-    return mod._havoc_missions_shared[account_id]
+    presence.tl_shared_numbers_entry = entry
+
+    for i = 1, NUM_SHARED_NUMBERS do
+        _update_shared_number(SHARED_NUMBERS[i], presence, account_id, is_level_known)
+    end
+end
+
+local _get_shared_number = function(number, account_id)
+    if account_id == number.account_id then
+        return number.local_value
+    end
+
+    return number.shared[account_id]
 end
 
 local string_find = string.find
@@ -878,6 +1067,12 @@ local levels = {
         key = "level",
         symbol_key = "level_custom",
         color_id = "level_color",
+        val = ""
+    },
+    {
+        key = "account_level",
+        symbol_key = "account_level_custom",
+        color_id = "account_level_color",
         val = ""
     },
     {
@@ -1054,15 +1249,25 @@ local _replace_level = function(text, true_levels, reference, need_adding)
         end
     end
 
+    if settings.enable_account_level then
+        local account_id = true_levels.account_id
+        local account_level = account_id and _get_shared_number(ACCOUNT_LEVEL, account_id)
+
+        if account_level and account_level > 0 then
+            mod._symbols.account_level_custom = settings.account_level_icon
+            levels[2].val = account_level
+        end
+    end
+
     if show_prestige and prestige then
-        levels[2].val = prestige
+        levels[3].val = prestige
     end
 
     if show_havoc_rank then
         local account_id = true_levels.account_id
 
         if havoc_rank then
-            levels[3].val = havoc_rank
+            levels[4].val = havoc_rank
         elseif account_id and true_level and not mod._havoc_promises[account_id] then
             local promise = Managers.data_service.havoc:havoc_rank_cadence_high(account_id)
 
@@ -1090,25 +1295,25 @@ local _replace_level = function(text, true_levels, reference, need_adding)
             if charges_symbol then
                 assignment_text = assignment_text .. settings.separator .. charges_symbol
             else
-                levels[4].merged = tonumber(levels[3].val) == assignment.rank
+                levels[5].merged = tonumber(levels[4].val) == assignment.rank
             end
 
             mod._symbols.havoc_assignment_custom = settings.havoc_assignment_icon
-            levels[4].val = assignment_text
+            levels[5].val = assignment_text
         end
     end
 
     if settings.enable_havoc_missions then
         local account_id = true_levels.account_id
-        local havoc_missions = account_id and _get_havoc_missions(account_id)
+        local havoc_missions = account_id and _get_shared_number(HAVOC_MISSIONS, account_id)
 
         if havoc_missions and havoc_missions > 0 then
             mod._symbols.havoc_missions_custom = settings.havoc_missions_icon
-            levels[5].val = havoc_missions
+            levels[6].val = havoc_missions
         end
     end
 
-    if (levels[2].val ~= "" or levels[3].val ~= "" or levels[4].val ~= "") and disable_normal_level then
+    if (levels[3].val ~= "" or levels[4].val ~= "" or levels[5].val ~= "") and disable_normal_level then
         levels[1].val = ""
     end
 
@@ -1362,25 +1567,30 @@ mod:hook_safe(CLASS.PresenceEntryImmaterium, "update_with", function(self, new_e
 
     if key_values then
         _update_shared_havoc_assignment(self, new_entry.account_id)
-        _update_shared_havoc_missions(self, new_entry.account_id, cached_levels ~= nil)
+        _update_shared_numbers(self, new_entry.account_id, cached_levels ~= nil)
     end
 end)
 
 -- ############################################################
--- Share Havoc Assignment And Missions
+-- Share Havoc Assignment And Numbers
 -- ############################################################
 
 mod:hook(CLASS.PresenceEntryMyself, "create_key_values", function(func, self, white_list)
     local key_values = func(self, white_list)
     local published = mod._havoc_assignment_published
-    local published_missions = mod._havoc_missions_published
 
     if published and (not white_list or white_list[SHARE_KEY]) then
         key_values[SHARE_KEY] = published
     end
 
-    if published_missions and (not white_list or white_list[HAVOC_MISSIONS_SHARE_KEY]) then
-        key_values[HAVOC_MISSIONS_SHARE_KEY] = published_missions
+    for i = 1, NUM_SHARED_NUMBERS do
+        local number = SHARED_NUMBERS[i]
+        local published_number = number.published
+        local share_key = number.share_key
+
+        if published_number and (not white_list or white_list[share_key]) then
+            key_values[share_key] = published_number
+        end
     end
 
     return key_values
@@ -1410,6 +1620,11 @@ end)
 mod.on_game_state_changed = function(status, state_name)
     if status == "enter" then
         _reset_xp_retry()
+    end
+
+    -- Characters are created and deleted in the main menu, and an error signs the player out.
+    if state_name == "StateMainMenu" and status == "exit" or state_name == "StateError" and status == "enter" then
+        _expire_account_characters()
     end
 
     if state_name == "StateGameplay" and status == "exit" and mod._is_in_hub then
@@ -1445,20 +1660,24 @@ mod.update = function(dt)
         _wru_was_enabled = wru_enabled
     end
 
-    _havoc_missions_poll_countdown = _havoc_missions_poll_countdown - dt
+    _shared_numbers_poll_countdown = _shared_numbers_poll_countdown - dt
 
-    if _havoc_missions_poll_countdown <= 0 then
-        _havoc_missions_poll_countdown = HAVOC_MISSIONS_POLL_INTERVAL
+    if _shared_numbers_poll_countdown <= 0 then
+        _shared_numbers_poll_countdown = SHARED_NUMBERS_POLL_INTERVAL
 
         if mod:is_enabled() then
-            _update_local_havoc_missions()
+            for i = 1, NUM_SHARED_NUMBERS do
+                _update_local_number(SHARED_NUMBERS[i])
+            end
         end
     end
 end
 
 mod.on_enabled = function()
+    mod._is_in_hub = _is_in_hub()
+    _expire_account_characters()
     _publish_havoc_assignment()
-    _publish_havoc_missions()
+    _publish_shared_numbers()
     mod.desync_all()
 end
 
@@ -1467,7 +1686,7 @@ mod.on_disabled = function()
     -- to the presence update that withdraws them.
     mod:hook_enable(CLASS.PresenceEntryMyself, "create_key_values")
     _publish_havoc_assignment(true)
-    _publish_havoc_missions(true)
+    _publish_shared_numbers(true)
     mod:hook_disable(CLASS.PresenceEntryMyself, "create_key_values")
     mod.restore_party_invite()
 end
