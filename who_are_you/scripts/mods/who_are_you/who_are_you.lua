@@ -1010,11 +1010,8 @@ mod:hook_safe(CLASS.GroupFinderView, "update", function(self)
     end
 end)
 
-mod:hook_safe(CLASS.GroupFinderView, "_populate_player_request_grid", function(self)
-    if not _enabled.group_finder then
-        return
-    end
-
+-- not _populate_player_request_grid: once the grid has been drawn, it builds the new rows later
+mod:hook_safe(CLASS.GroupFinderView, "_on_populate_player_request_grid_completed", function(self)
     table.clear(requests)
     num_requests = 0
 
