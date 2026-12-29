@@ -3,8 +3,8 @@ local mod = get_mod("who_are_you")
 mod._info = {
     title = "Who Are You",
     author = "Zombine",
-    date = "2026/12/02",
-    version = "3.11.0",
+    date = "2026/12/29",
+    version = "3.11.1",
 }
 mod:info("Version " .. mod._info.version)
 
