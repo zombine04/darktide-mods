@@ -710,6 +710,8 @@ local _get_settings = function(reference)
     return _resolved_settings[reference] or _resolve_settings(reference)
 end
 
+mod._hub_name_size_addition = { 0, 0 }
+
 local _refresh_settings = function()
     local elements = mod._elements
 
@@ -720,6 +722,7 @@ local _refresh_settings = function()
     mod._player_salvage_style = mod:get("player_salvage_style")
     mod._player_salvage_color = mod:get("player_salvage_color")
     mod._nameplate_display_location = mod:get("nameplate_display_location")
+    mod._hub_name_size_addition[1] = mod:get("hub_name_extra_width")
 end
 
 _refresh_settings()
@@ -1671,6 +1674,7 @@ mod.update = function(dt)
 end
 
 mod.on_enabled = function()
+    mod._is_in_hub = _is_in_hub()
     _expire_account_characters()
     _publish_havoc_assignment()
     _publish_shared_numbers()

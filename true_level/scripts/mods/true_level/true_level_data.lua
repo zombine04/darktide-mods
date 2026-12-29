@@ -396,6 +396,14 @@ for i, ele in ipairs(mod._elements) do
     if ele == "team_panel" then
         table.append(widgets[#widgets].sub_widgets, {
             {
+                setting_id = "hub_name_extra_width",
+                type = "numeric",
+                default_value = 300,
+                range = { 0, 700 },
+                step_size_value = 10,
+                tooltip = "hub_name_extra_width_desc",
+            },
+            {
                 setting_id = "player_salvage_style",
                 type = "dropdown",
                 default_value = "text",
