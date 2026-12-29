@@ -25,6 +25,10 @@ mod._havoc_assignment_shared = mod:persistent_table("havoc_assignment_shared")
 mod._havoc_assignment_shared_raw = mod:persistent_table("havoc_assignment_shared_raw")
 mod._havoc_assignment_local = nil
 mod._havoc_assignment_published = nil
+mod._account_characters = mod:persistent_table("account_characters")
+mod._account_characters_promise = nil
+mod._account_characters_outdated = true
+mod._account_characters_retry_at = nil
 mod._xp_settings = mod:persistent_table("xp_settings")
 mod._xp_promise = nil
 mod._xp_failures = 0
@@ -665,6 +669,9 @@ local RESOLVED_SETTING_IDS = {
     "prioritize_other_levels",
     "level_icon",
     "level_color",
+    "enable_account_level",
+    "account_level_icon",
+    "account_level_color",
     "enable_prestige_level",
     "prestige_level_icon",
     "prestige_level_color",
@@ -718,12 +725,153 @@ end
 _refresh_settings()
 
 -- ############################################################
+-- Account Level
+-- ############################################################
+
+local ACCOUNT_CHARACTERS_RETRY_DELAY = 30
+
+local _store_account_characters = function(account_id, characters, characters_progression)
+    local progression_by_id = {}
+
+    for i = 1, #characters_progression do
+        local progression = characters_progression[i]
+
+        progression_by_id[progression.id] = progression
+    end
+
+    -- The character list decides which characters exist.
+    local list = {}
+
+    for i = 1, #characters do
+        local character_id = characters[i].id
+
+        list[i] = {
+            id = character_id,
+            progression = progression_by_id[character_id],
+        }
+    end
+
+    local account_characters = mod._account_characters
+
+    account_characters.account_id = account_id
+    account_characters.list = list
+end
+
+local _request_account_characters = function(account_id)
+    local backend_interfaces = Managers.backend.interfaces
+    local characters_promise = backend_interfaces.characters:fetch()
+    local progression_promise = backend_interfaces.progression:get_entity_type_progression("character")
+    local promise = Promise.all(characters_promise, progression_promise)
+
+    mod._account_characters_promise = promise
+    mod._account_characters_outdated = false
+    mod._fetch_xp_settings()
+
+    promise:next(function(results)
+        if mod._account_characters_promise ~= promise then
+            return
+        end
+
+        local characters, characters_progression = unpack(results, 1, 2)
+
+        _store_account_characters(account_id, characters, characters_progression)
+        mod._account_characters_promise = nil
+    end):catch(function(e)
+        if mod._account_characters_promise ~= promise then
+            return
+        end
+
+        mod._account_characters_promise = nil
+        mod._account_characters_outdated = true
+        mod._account_characters_retry_at = _now() + ACCOUNT_CHARACTERS_RETRY_DELAY
+        mod.debug.dump(e, "account_characters", 3)
+    end)
+end
+
+-- mod._self is not enough for the sum: it lacks characters while the character
+-- select screen was not open, and it keeps deleted ones.
+local _refresh_account_characters = function(account_id)
+    if mod._account_characters_promise then
+        return
+    end
+
+    if not mod._account_characters_outdated and mod._account_characters.account_id == account_id then
+        return
+    end
+
+    local retry_at = mod._account_characters_retry_at
+
+    if retry_at and _now() < retry_at then
+        return
+    end
+
+    _request_account_characters(account_id)
+end
+
+-- Drops an open request as well: its answer can be outdated, and it is never
+-- answered when a sign-out has canceled it.
+local _expire_account_characters = function()
+    mod._account_characters_promise = nil
+    mod._account_characters_outdated = true
+end
+
+local _get_character_level = function(character)
+    local level = character.level
+
+    if not level then
+        local progression = character.progression
+        local true_levels = progression and _populate_data(progression)
+
+        -- The game treats a character without progression as level 1.
+        level = true_levels and (true_levels.true_level or true_levels.current_level) or 1
+    end
+
+    -- The played character is refreshed more often than the list.
+    local cached_levels = mod._self[character.id]
+
+    if cached_levels then
+        level = math.max(level, cached_levels.true_level or cached_levels.current_level)
+    end
+
+    character.level = level
+
+    return level
+end
+
+-- Returns the own account and its level, or no level while a part of the sum is missing.
+local _read_account_level = function()
+    local player = Managers.player:local_player_safe(1)
+    local account_id = player and player:account_id()
+
+    if not account_id then
+        return nil, nil
+    end
+
+    _refresh_account_characters(account_id)
+
+    local account_characters = mod._account_characters
+
+    if account_characters.account_id ~= account_id or table.is_empty(mod._xp_settings) then
+        return account_id, nil
+    end
+
+    local list = account_characters.list
+    local account_level = 0
+
+    for i = 1, #list do
+        account_level = account_level + _get_character_level(list[i])
+    end
+
+    return account_id, account_level
+end
+
+-- ############################################################
 -- Shared Numbers
 -- ############################################################
 
--- One whole number per account, such as the completed Havoc missions. The own
--- number is read locally and published in the own presence, the numbers of other
--- players come from their presence.
+-- One whole number per account: the account level and the completed Havoc
+-- missions. The own number is read locally and published in the own presence, the
+-- numbers of other players come from their presence.
 
 local SHARED_NUMBER_WITHDRAWN = "none"
 local SHARED_NUMBER_MAX_DIGITS = 6
@@ -749,6 +897,13 @@ local _read_havoc_missions = function()
     return user.account_id, stats:read_user_stat(LOCAL_STATS_USER, "havoc_missions")
 end
 
+local ACCOUNT_LEVEL = {
+    share_key = "true_level_account_level",
+    setting_id = "enable_account_level",
+    read_local = _read_account_level,
+    shared = mod:persistent_table("account_level_shared"),
+}
+
 local HAVOC_MISSIONS = {
     share_key = "true_level_havoc_win_count",
     -- Published by the Havoc Tally add-on. True Level only reads it.
@@ -759,6 +914,7 @@ local HAVOC_MISSIONS = {
 }
 
 local SHARED_NUMBERS = {
+    ACCOUNT_LEVEL,
     HAVOC_MISSIONS,
 }
 local NUM_SHARED_NUMBERS = #SHARED_NUMBERS
@@ -908,6 +1064,12 @@ local levels = {
         key = "level",
         symbol_key = "level_custom",
         color_id = "level_color",
+        val = ""
+    },
+    {
+        key = "account_level",
+        symbol_key = "account_level_custom",
+        color_id = "account_level_color",
         val = ""
     },
     {
@@ -1084,15 +1246,25 @@ local _replace_level = function(text, true_levels, reference, need_adding)
         end
     end
 
+    if settings.enable_account_level then
+        local account_id = true_levels.account_id
+        local account_level = account_id and _get_shared_number(ACCOUNT_LEVEL, account_id)
+
+        if account_level and account_level > 0 then
+            mod._symbols.account_level_custom = settings.account_level_icon
+            levels[2].val = account_level
+        end
+    end
+
     if show_prestige and prestige then
-        levels[2].val = prestige
+        levels[3].val = prestige
     end
 
     if show_havoc_rank then
         local account_id = true_levels.account_id
 
         if havoc_rank then
-            levels[3].val = havoc_rank
+            levels[4].val = havoc_rank
         elseif account_id and true_level and not mod._havoc_promises[account_id] then
             local promise = Managers.data_service.havoc:havoc_rank_cadence_high(account_id)
 
@@ -1120,11 +1292,11 @@ local _replace_level = function(text, true_levels, reference, need_adding)
             if charges_symbol then
                 assignment_text = assignment_text .. settings.separator .. charges_symbol
             else
-                levels[4].merged = tonumber(levels[3].val) == assignment.rank
+                levels[5].merged = tonumber(levels[4].val) == assignment.rank
             end
 
             mod._symbols.havoc_assignment_custom = settings.havoc_assignment_icon
-            levels[4].val = assignment_text
+            levels[5].val = assignment_text
         end
     end
 
@@ -1134,11 +1306,11 @@ local _replace_level = function(text, true_levels, reference, need_adding)
 
         if havoc_missions and havoc_missions > 0 then
             mod._symbols.havoc_missions_custom = settings.havoc_missions_icon
-            levels[5].val = havoc_missions
+            levels[6].val = havoc_missions
         end
     end
 
-    if (levels[2].val ~= "" or levels[3].val ~= "" or levels[4].val ~= "") and disable_normal_level then
+    if (levels[3].val ~= "" or levels[4].val ~= "" or levels[5].val ~= "") and disable_normal_level then
         levels[1].val = ""
     end
 
@@ -1447,6 +1619,11 @@ mod.on_game_state_changed = function(status, state_name)
         _reset_xp_retry()
     end
 
+    -- Characters are created and deleted in the main menu, and an error signs the player out.
+    if state_name == "StateMainMenu" and status == "exit" or state_name == "StateError" and status == "enter" then
+        _expire_account_characters()
+    end
+
     if state_name == "StateGameplay" and status == "exit" and mod._is_in_hub then
         mod.clear_cache()
         mod._is_in_hub = false
@@ -1494,6 +1671,7 @@ mod.update = function(dt)
 end
 
 mod.on_enabled = function()
+    _expire_account_characters()
     _publish_havoc_assignment()
     _publish_shared_numbers()
     mod.desync_all()

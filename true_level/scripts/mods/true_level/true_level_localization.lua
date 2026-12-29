@@ -35,6 +35,7 @@ mod._symbols = {
     havoc_rank = "\xEE\x81\x8F",
     level = "\xEE\x80\x86",
     penance = "\xEE\x81\x81",
+    player = "\xEE\x80\x85",
     rating = "\xEE\x80\x9F",
     salvage = "\xEE\x81\x93",
     shock = "\xEE\x80\xA7",
@@ -384,6 +385,62 @@ local loc = {
         ko = "없음",
         pl = "Brak",
         ["pt-br"] = "Nenhum",
+    },
+    enable_account_level = {
+        en = "Show Account Level",
+        ja = "アカウントレベルを表示する",
+        ["zh-cn"] = "显示账户等级",
+        ["zh-tw"] = "顯示帳號等級",
+        ru = "Показывать уровень аккаунта",
+        de = "Kontolevel anzeigen",
+        es = "Mostrar nivel de cuenta",
+        fr = "Afficher le niveau du compte",
+        it = "Mostra livello account",
+        ko = "계정 레벨 표시",
+        pl = "Pokaż poziom konta",
+        ["pt-br"] = "Mostrar nível da conta",
+    },
+    account_level_icon = {
+        en = "Account Level Icon",
+        ja = "アカウントレベルアイコン",
+        ["zh-cn"] = "账户等级图标",
+        ["zh-tw"] = "帳號等級圖示",
+        ru = "Значок уровня аккаунта",
+        de = "Symbol für Kontolevel",
+        es = "Icono de nivel de cuenta",
+        fr = "Icône du niveau du compte",
+        it = "Icona livello account",
+        ko = "계정 레벨 아이콘",
+        pl = "Ikona poziomu konta",
+        ["pt-br"] = "Ícone do nível da conta",
+    },
+    account_level_color = {
+        en = "Account Level Color",
+        ja = "アカウントレベルの色",
+        ["zh-cn"] = "账户等级颜色",
+        ["zh-tw"] = "帳號等級顏色",
+        ru = "Цвет уровня аккаунта",
+        de = "Farbe für Kontolevel",
+        es = "Color de nivel de cuenta",
+        fr = "Couleur du niveau du compte",
+        it = "Colore livello account",
+        ko = "계정 레벨 색상",
+        pl = "Kolor poziomu konta",
+        ["pt-br"] = "Cor do nível da conta",
+    },
+    account_level_desc = {
+        en = "Show the sum of the levels of all characters on a player's account. Other players' account levels are only available if they also run a current version of True Level. Your own account level is shared with other True Level users even while this option is off.",
+        ja = "プレイヤーのアカウントにある全キャラクターのレベルの合計を表示します。他のプレイヤーのアカウントレベルは、そのプレイヤーも最新のTrue Levelを利用している場合のみ表示されます。自分のアカウントレベルは、この設定がオフでも他のTrue Level利用者に共有されます。",
+        ["zh-cn"] = "显示玩家账户中所有角色等级的总和。其他玩家的账户等级仅在其也使用最新版 True Level 时可用。即使关闭此选项，你自己的账户等级仍会分享给其他 True Level 用户。",
+        ["zh-tw"] = "顯示玩家帳號中所有角色等級的總和。其他玩家的帳號等級僅在對方也使用最新版 True Level 時可用。即使關閉此選項，你自己的帳號等級仍會分享給其他 True Level 使用者。",
+        ru = "Показывает сумму уровней всех персонажей на аккаунте игрока. Уровни аккаунтов других игроков доступны, только если они тоже используют актуальную версию True Level. Ваш уровень аккаунта передаётся другим пользователям True Level, даже если эта настройка выключена.",
+        de = "Zeigt die Summe der Level aller Charaktere auf dem Konto eines Spielers. Die Kontolevel anderer Spieler sind nur verfügbar, wenn sie ebenfalls eine aktuelle Version von True Level verwenden. Dein eigenes Kontolevel wird mit anderen True-Level-Nutzern geteilt, auch wenn diese Option ausgeschaltet ist.",
+        es = "Muestra la suma de los niveles de todos los personajes de la cuenta de un jugador. Los niveles de cuenta de otros jugadores solo están disponibles si también usan una versión actual de True Level. Tu propio nivel de cuenta se comparte con otros usuarios de True Level aunque esta opción esté desactivada.",
+        fr = "Affiche la somme des niveaux de tous les personnages du compte d'un joueur. Les niveaux de compte des autres joueurs ne sont disponibles que s'ils utilisent aussi une version récente de True Level. Votre propre niveau de compte est partagé avec les autres utilisateurs de True Level, même si cette option est désactivée.",
+        it = "Mostra la somma dei livelli di tutti i personaggi dell'account di un giocatore. I livelli account degli altri giocatori sono disponibili solo se usano anche una versione attuale di True Level. Il tuo livello account viene condiviso con gli altri utenti di True Level anche se questa opzione è disattivata.",
+        ko = "플레이어 계정에 있는 모든 캐릭터의 레벨 합계를 표시합니다. 다른 플레이어의 계정 레벨은 해당 플레이어도 최신 버전의 True Level을 사용하는 경우에만 표시됩니다. 이 옵션이 꺼져 있어도 자신의 계정 레벨은 다른 True Level 사용자에게 공유됩니다.",
+        pl = "Pokazuje sumę poziomów wszystkich postaci na koncie gracza. Poziomy kont innych graczy są dostępne tylko wtedy, gdy również używają aktualnej wersji True Level. Twój własny poziom konta jest udostępniany innym użytkownikom True Level, nawet gdy ta opcja jest wyłączona.",
+        ["pt-br"] = "Mostra a soma dos níveis de todos os personagens da conta de um jogador. Os níveis de conta de outros jogadores só ficam disponíveis se eles também usarem uma versão atual do True Level. Seu próprio nível de conta é compartilhado com outros usuários do True Level mesmo com esta opção desativada.",
     },
     enable_prestige_level = {
         en = "Show Prestige Level",
@@ -944,6 +1001,9 @@ for i, ele in pairs(mod._elements) do
     _add_child_loc("prioritize_other_levels", ele)
     _add_child_loc("level_icon", ele)
     _add_child_loc("level_color", ele)
+    _add_child_loc("enable_account_level", ele)
+    _add_child_loc("account_level_icon", ele)
+    _add_child_loc("account_level_color", ele)
     _add_child_loc("enable_prestige_level", ele)
     _add_child_loc("prestige_level_icon", ele)
     _add_child_loc("prestige_level_color", ele)

@@ -113,6 +113,26 @@ local data = {
                         },
                     },
                     {
+                        setting_id = "enable_account_level",
+                        type = "checkbox",
+                        default_value = false,
+                        tooltip = "account_level_desc",
+                        sub_widgets = {
+                            {
+                                setting_id = "account_level_icon",
+                                type = "dropdown",
+                                default_value = mod._symbols.player,
+                                options = table.clone(option_tables.symbol),
+                            },
+                            {
+                                setting_id = "account_level_color",
+                                type = "dropdown",
+                                default_value = "default",
+                                options = table.clone(option_tables.color),
+                            },
+                        },
+                    },
+                    {
                         setting_id = "enable_prestige_level",
                         type = "checkbox",
                         default_value = false,
@@ -253,6 +273,28 @@ for i, ele in ipairs(mod._elements) do
                         options = get_child_options("color"),
                     },
                 }
+            },
+            {
+                setting_id = "enable_account_level_" .. ele,
+                type = "dropdown",
+                -- the main menu already shows the account level below the character slots
+                default_value = ele == "main_menu" and "off" or "use_global",
+                tooltip = "account_level_desc",
+                options = get_child_options("toggle"),
+                sub_widgets = {
+                    {
+                        setting_id = "account_level_icon_" .. ele,
+                        type = "dropdown",
+                        default_value = "use_global",
+                        options = get_child_options("symbol"),
+                    },
+                    {
+                        setting_id = "account_level_color_" .. ele,
+                        type = "dropdown",
+                        default_value = "use_global",
+                        options = get_child_options("color"),
+                    },
+                },
             },
             {
                 setting_id = "enable_prestige_level_" .. ele,
