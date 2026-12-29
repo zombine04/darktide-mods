@@ -950,6 +950,25 @@ end)
 
 local requests = {}
 local num_requests = 0
+-- player rows of the latest group preview
+local preview_rows = {}
+local num_preview_rows = 0
+
+-- leaves the row untouched while the account name is unknown, so the next update tries again
+local _add_account_name = function(widget, account_id)
+    if widget.wru_modified then
+        return
+    end
+
+    local account_name = mod.account_name(account_id)
+
+    if account_name then
+        local content = widget.content
+
+        content.character_name = modify_character_name(content.character_name, account_name, account_id, "group_finder")
+        widget.wru_modified = true
+    end
+end
 
 mod:hook_safe(CLASS.GroupFinderView, "update", function(self)
     if not _enabled.group_finder then
@@ -958,19 +977,18 @@ mod:hook_safe(CLASS.GroupFinderView, "update", function(self)
 
     for i = 1, num_requests do
         local request = requests[i]
-        local widget = request.widget
-        local account_id = request.account_id
 
-        if not widget.wru_modified then
-            local account_name = mod.account_name(account_id)
+        _add_account_name(request.widget, request.account_id)
+    end
 
-            if account_name then
-                local ref = "group_finder"
-                local character_name = widget.content.character_name
+    -- the rows outlive a closed preview, so they are only looked at while one is open
+    if self._previewed_group_id then
+        for i = 1, num_preview_rows do
+            local widget = preview_rows[i]
 
-                widget.content.character_name = modify_character_name(character_name, account_name, account_id, ref)
-                widget.wru_modified = true
-            end
+            -- a row's position does not match group.members: vanilla lists members more than once
+            -- and shows no row for those without presence data
+            _add_account_name(widget, widget.content.element.account_id)
         end
     end
 end)
@@ -1004,43 +1022,21 @@ mod:hook_safe(CLASS.GroupFinderView, "_populate_player_request_grid", function(s
     end
 end)
 
+-- the update hook names the rows, in the same frame and before they are drawn
 mod:hook_safe(CLASS.GroupFinderView, "_populate_preview_grid", function(self)
+    table.clear(preview_rows)
+    num_preview_rows = 0
+
     local grid = self._preview_grid
     local widgets = grid and grid:widgets() or {}
-    local player_widgets = {}
-    local num_player_widgets = 0
-    local members = nil
 
     for i = 1, #widgets do
         local widget = widgets[i]
         local element = widget.content.element
 
-        if element then
-            local widget_type = element.widget_type
-
-            if widget_type == "group" then
-                members = element.group.members
-            elseif widget_type == "player_request_entry" then
-                num_player_widgets = num_player_widgets + 1
-                player_widgets[num_player_widgets] = widget
-            end
-        end
-    end
-
-    if members and num_player_widgets > 0 then
-        for i = 1, num_player_widgets do
-            local widget = player_widgets[i]
-            local member = members[i]
-            local account_id = member.account_id
-            local account_name = mod.account_name(account_id)
-
-            if account_name then
-                local ref = "group_finder"
-                local character_name = widget.content.character_name
-
-                widget.content.character_name = modify_character_name(character_name, account_name, account_id, ref)
-                widget.wru_modified = true
-            end
+        if element and element.widget_type == "player_request_entry" then
+            num_preview_rows = num_preview_rows + 1
+            preview_rows[num_preview_rows] = widget
         end
     end
 end)
