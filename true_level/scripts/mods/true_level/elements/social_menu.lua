@@ -9,7 +9,8 @@ local PARTY_STATUS_OTHER = SocialConstants.PartyStatus.other
 local PLAYER_PANEL_WIDTH = RosterViewStyles.player_panel_size[1]
 local NAME_STYLE = RosterViewStyles.blueprints.player_plaque.name_or_activity
 local MEMBERSHIP_STYLE = RosterViewStyles.blueprints.player_plaque.party_membership
-local MEMBERSHIP_TEXT = string.format("%d/%d ", SocialMenuSettings.max_num_party_members, SocialMenuSettings.max_num_party_members)
+-- The member count ends with the Strike Team icon (U+E004).
+local MEMBERSHIP_TEXT = string.format("%d/%d \xEE\x80\x84", SocialMenuSettings.max_num_party_members, SocialMenuSettings.max_num_party_members)
 local MEMBERSHIP_GAP = 8
 local ELLIPSIS = "..."
 local LAST_CHARACTER_PATTERN = "[%z\1-\127\194-\244][\128-\191]*$"
@@ -21,6 +22,7 @@ local text_size = UIRenderer.text_size
 local _names = {}
 local _membership_width = nil
 local _membership_renderer = nil
+local _is_popup_text = false
 
 local _text_width = function(ui_renderer, text, font_size)
     return (text_size(ui_renderer, text, NAME_STYLE.font_type, font_size))
@@ -41,7 +43,7 @@ local _max_name_width = function(ui_renderer, has_membership)
     return max_width - _membership_width - MEMBERSHIP_GAP
 end
 
-local _fit_name = function(ui_renderer, text, character_name, has_membership)
+local _fit_name = function(ui_renderer, text, character_name, has_membership, render_scale)
     local max_width = _max_name_width(ui_renderer, has_membership)
     local font_size = NAME_STYLE.font_size_default
     local width = _text_width(ui_renderer, text, font_size)
@@ -71,7 +73,8 @@ local _fit_name = function(ui_renderer, text, character_name, has_membership)
         end
     end
 
-    local size_markup = "{#size(" .. font_size .. ")}"
+    -- Unlike the font size of a style, the size in the markup is not scaled with the resolution.
+    local size_markup = "{#size(" .. math.floor(font_size * render_scale) .. ")}"
 
     return size_markup .. string_gsub(text, "{#reset%(%)}", "{#reset()}" .. size_markup)
 end
@@ -95,11 +98,17 @@ mod:hook(CLASS.SocialMenuRosterView, "formatted_character_name", function(func, 
     end
 
     local true_levels = mod.get_true_levels(character_id)
+
+    if _is_popup_text then
+        return true_levels and mod.replace_level(character_name, true_levels, ref) or character_name
+    end
+
     local has_membership = player_info:party_status() == PARTY_STATUS_OTHER or player_info:player_activity_id() == "mission"
+    local render_scale = self._render_scale
     local entry = _names[character_id]
 
     if entry and entry.base == character_name and entry.true_levels == true_levels and entry.has_membership == has_membership
-        and (not true_levels or entry.havoc_rank == true_levels.havoc_rank) then
+        and entry.render_scale == render_scale and (not true_levels or entry.havoc_rank == true_levels.havoc_rank) then
         return entry.text
     end
 
@@ -110,7 +119,7 @@ mod:hook(CLASS.SocialMenuRosterView, "formatted_character_name", function(func, 
         local ui_renderer = self._ui_renderer
 
         if decorated ~= character_name and ui_renderer then
-            text = _fit_name(ui_renderer, decorated, player_info:character_name(), has_membership)
+            text = _fit_name(ui_renderer, decorated, player_info:character_name(), has_membership, render_scale)
         else
             text = decorated
         end
@@ -124,6 +133,7 @@ mod:hook(CLASS.SocialMenuRosterView, "formatted_character_name", function(func, 
         entry.true_levels = true_levels
         entry.havoc_rank = havoc_rank
         entry.has_membership = has_membership
+        entry.render_scale = render_scale
     else
         _names[character_id] = {
             base = character_name,
@@ -131,10 +141,18 @@ mod:hook(CLASS.SocialMenuRosterView, "formatted_character_name", function(func, 
             true_levels = true_levels,
             havoc_rank = havoc_rank,
             has_membership = has_membership,
+            render_scale = render_scale,
         }
     end
 
     return text
+end)
+
+-- The confirmation popup asks for the same name, but it has room for all of it.
+mod:hook(CLASS.SocialMenuRosterView, "_show_confirmation_popup", function(func, self, ...)
+    _is_popup_text = true
+    func(self, ...)
+    _is_popup_text = false
 end)
 
 mod:hook_safe(CLASS.SocialMenuRosterView, "on_exit", function(self)
