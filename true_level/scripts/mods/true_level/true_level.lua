@@ -1382,8 +1382,9 @@ local _split_levels = function(text, levels_text)
 
     if before == "" and after ~= "" then
         return levels_text, after
-    elseif after == "" and before ~= "" then
-        return before, levels_text
+    elseif before ~= "" then
+        -- French puts the name first, so text appended by other mods follows the levels.
+        return before, string.match(string.sub(text, level_start), "^(.-)%s*$")
     end
 
     return nil
