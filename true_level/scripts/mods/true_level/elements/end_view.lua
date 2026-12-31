@@ -1,6 +1,9 @@
 local mod = get_mod("true_level")
 local ref = "end_view"
 local NAME_GAP = 40
+local REST_TOLERANCE = 0.01
+local MIN_WIDTH_CHANGE = 1
+local math_abs = math.abs
 
 mod:hook_safe(CLASS.EndView, "init", function(self)
     mod.desynced(ref)
@@ -46,59 +49,84 @@ local _apply_havoc_report = function(self)
     end
 end
 
-local _name_max_width = function(self)
-    local world_spawner = self._world_spawner
-    local camera = world_spawner and world_spawner:camera()
-
-    if not camera then
-        return nil
-    end
-
-    local spawn_slots = self._spawn_slots
-    local positions = {}
-
-    for i = 1, #spawn_slots do
-        local boxed_position = spawn_slots[i].boxed_position
-
-        if boxed_position then
-            positions[#positions + 1] = Camera.world_to_screen(camera, Vector3Box.unbox(boxed_position)).x
-        end
-    end
-
-    table.sort(positions)
-
-    local inverse_scale = RESOLUTION_LOOKUP.inverse_scale
+local _name_max_width = function(self, spawn_slots, num_slots)
     local max_width = self:_scenegraph_size("panel")
 
-    for i = 2, #positions do
-        local spacing = (positions[i] - positions[i - 1]) * inverse_scale
+    for i = 2, num_slots do
+        local widget = spawn_slots[i].widget
 
-        if spacing < max_width then
-            max_width = spacing
+        if widget then
+            local offset_x = widget.offset[1]
+
+            for j = 1, i - 1 do
+                local other_widget = spawn_slots[j].widget
+
+                if other_widget then
+                    local spacing = math_abs(offset_x - other_widget.offset[1])
+
+                    if spacing < max_width then
+                        max_width = spacing
+                    end
+                end
+            end
         end
+    end
+
+    -- The panels share one position until they are drawn for the first time.
+    if max_width == 0 then
+        return nil
     end
 
     return max_width - NAME_GAP
 end
 
-local _fit_name = function(self, slot, text, level_texts, separator)
-    if text == slot.tl_fit_source then
-        return slot.tl_fitted_name
-    end
+-- The camera moves after the screen has opened and the panels drift apart with it,
+-- so the names keep their first fit until the panels stand still.
+local _update_name_max_width = function(self, spawn_slots, num_slots)
+    local max_width = _name_max_width(self, spawn_slots, num_slots)
+    local last_width = self.tl_last_name_width
+    local fitted_width = self.tl_name_max_width
 
-    local max_width = _name_max_width(self)
+    self.tl_last_name_width = max_width
 
     if not max_width then
-        return text
+        return fitted_width
     end
 
-    local levels_text = level_texts and table.concat(level_texts, separator)
-    local fitted_name = mod.fit_name(self._ui_renderer, text, levels_text, slot.widget.style.character_name, max_width)
+    if fitted_width then
+        local is_moving = not last_width or math_abs(max_width - last_width) > REST_TOLERANCE
+
+        if is_moving or math_abs(max_width - fitted_width) < MIN_WIDTH_CHANGE then
+            return fitted_width
+        end
+    end
+
+    self.tl_name_max_width = max_width
+
+    return max_width
+end
+
+local _fit_name = function(self, slot, text, levels_text, max_width)
+    local fitted_name = text
+
+    if max_width then
+        fitted_name = mod.fit_name(self._ui_renderer, text, levels_text, slot.widget.style.character_name, max_width)
+    end
 
     slot.tl_fit_source = text
+    slot.tl_fit_levels_text = levels_text
+    slot.tl_fit_width = max_width
     slot.tl_fitted_name = fitted_name
 
     return fitted_name
+end
+
+local _get_fitted_name = function(self, slot, text, max_width, level_texts, separator)
+    if text == slot.tl_fit_source and max_width == slot.tl_fit_width then
+        return slot.tl_fitted_name
+    end
+
+    return _fit_name(self, slot, text, level_texts and table.concat(level_texts, separator), max_width)
 end
 
 mod:hook_safe(CLASS.EndView, "_set_character_names", function(self)
@@ -122,6 +150,7 @@ mod:hook_safe(CLASS.EndView, "_set_character_names", function(self)
 
     if spawn_slots then
         local num_slots = #spawn_slots
+        local max_width = _update_name_max_width(self, spawn_slots, num_slots)
 
         for i = 1, num_slots do
             local slot = spawn_slots[i]
@@ -130,6 +159,18 @@ mod:hook_safe(CLASS.EndView, "_set_character_names", function(self)
             if widget then
                 local content = widget.content
                 local character_name = content.character_name
+
+                if slot.tl_fit_width ~= max_width and slot.tl_fit_source and character_name == slot.tl_fitted_name then
+                    local fitted_name = _fit_name(self, slot, slot.tl_fit_source, slot.tl_fit_levels_text, max_width)
+
+                    if slot.tl_name_text == character_name then
+                        slot.tl_name_text = fitted_name
+                    end
+
+                    content.character_name = fitted_name
+                    character_name = fitted_name
+                end
+
                 local account_id = slot.account_id
                 local report = self:_get_participant_progression(participant_reports, account_id)
                 local player_info = slot.player_info
@@ -179,7 +220,7 @@ mod:hook_safe(CLASS.EndView, "_set_character_names", function(self)
                     local new_name = mod.replace_level(base_name, true_levels, ref)
                     local level_texts, separator = mod.get_level_texts()
 
-                    new_name = _fit_name(self, slot, new_name, level_texts, separator)
+                    new_name = _get_fitted_name(self, slot, new_name, max_width, level_texts, separator)
 
                     if new_name ~= character_name then
                         content.character_name = new_name
@@ -188,7 +229,7 @@ mod:hook_safe(CLASS.EndView, "_set_character_names", function(self)
                     slot.tl_name_base_text = base_name
                     slot.tl_name_text = new_name
                 elseif character_name ~= slot.tl_fitted_name then
-                    content.character_name = _fit_name(self, slot, character_name)
+                    content.character_name = _get_fitted_name(self, slot, character_name, max_width)
                 end
             end
         end
