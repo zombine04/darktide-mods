@@ -111,6 +111,11 @@ local data = {
                         },
                     },
                     {
+                        setting_id = "enable_player_color",
+                        type = "checkbox",
+                        default_value = false,
+                    },
+                    {
                         setting_id = "enable_custom_color",
                         type = "checkbox",
                         default_value = false,
@@ -167,6 +172,11 @@ for _, element in ipairs(mod.modified_elements) do
                                 range = {1, 50},
                             },
                         }
+                    },
+                    {
+                        setting_id = "enable_player_color" .. element,
+                        type = "checkbox",
+                        default_value = false,
                     },
                     {
                         setting_id = "enable_custom_color" .. element,

@@ -18,6 +18,7 @@ mod.sub_name_options = {
     "enable_custom_color",
     "enable_custom_size",
     "enable_override",
+    "enable_player_color",
     "sub_name_size",
 }
 
@@ -435,6 +436,34 @@ local loc = {
         pl = "Rozmiar",
         ["pt-br"] = "Tamanho",
     },
+    enable_player_color = {
+        en = "Use player color for sub name",
+        ja = "サブネームにプレイヤーの色を使用する",
+        ru = "Использовать цвет игрока для доп. имени",
+        ["zh-cn"] = "附加名字使用玩家颜色",
+        ["zh-tw"] = "附加名字使用玩家顏色",
+        fr = "Utiliser la couleur du joueur pour le Nom Secondaire",
+        de = "Spielerfarbe für den Zweitnamen verwenden",
+        es = "Usar el color del jugador para el nombre secundario",
+        it = "Usa il colore del giocatore per il nome secondario",
+        ko = "보조 이름에 플레이어 색상 사용",
+        pl = "Użyj koloru gracza dla nazwy dodatkowej",
+        ["pt-br"] = "Usar a cor do jogador no nome secundário",
+    },
+    enable_player_color_description = {
+        en = "Show the account name after a character name in the color that a mod such as Color Selection gives the character name. A custom sub name color takes priority.",
+        ja = "Color Selectionなどのmodがキャラクター名に付けた色で、キャラクター名の後ろのアカウント名も表示します。サブネームのカスタムカラーが優先されます。",
+        ru = "Показывать имя учётной записи после имени персонажа тем же цветом, который имени персонажа задаёт мод, например Color Selection. Пользовательский цвет доп. имени имеет приоритет.",
+        ["zh-cn"] = "角色名字后的账户名字使用 Color Selection 等模组为角色名字设置的颜色。附加名字的自定义颜色优先。",
+        ["zh-tw"] = "角色名字後的帳號名字使用 Color Selection 等模組為角色名字設定的顏色。附加名字的自訂顏色優先。",
+        fr = "Affiche le nom de compte placé après le nom du personnage dans la couleur qu'un mod comme Color Selection donne au nom du personnage. Une couleur personnalisée du Nom Secondaire est prioritaire.",
+        de = "Zeigt den Kontonamen hinter dem Charakternamen in der Farbe an, die eine Mod wie Color Selection dem Charakternamen gibt. Eine eigene Farbe für den Zweitnamen hat Vorrang.",
+        es = "Muestra el nombre de cuenta que sigue al nombre del personaje con el color que un mod como Color Selection da al nombre del personaje. El color personalizado del nombre secundario tiene prioridad.",
+        it = "Mostra il nome account dopo il nome del personaggio nel colore che una mod come Color Selection dà al nome del personaggio. Un colore personalizzato del nome secondario ha la precedenza.",
+        ko = "Color Selection 같은 모드가 캐릭터 이름에 적용한 색상으로 캐릭터 이름 뒤의 계정 이름도 표시합니다. 보조 이름의 사용자 지정 색상이 우선합니다.",
+        pl = "Wyświetla nazwę konta po nazwie postaci w kolorze, który nazwie postaci nadaje mod, np. Color Selection. Własny kolor nazwy dodatkowej ma pierwszeństwo.",
+        ["pt-br"] = "Mostra o nome da conta após o nome do personagem na cor que um mod como o Color Selection dá ao nome do personagem. Uma cor personalizada do nome secundário tem prioridade.",
+    },
     enable_custom_color = {
         en = "Change sub name color",
         ja = "サブネームの色を変更する",
@@ -527,6 +556,8 @@ for _, element in ipairs(mod.modified_elements) do
     for _, option in ipairs(mod.sub_name_options) do
         loc[option .. element] = loc[option]
     end
+
+    loc["enable_player_color" .. element .. "_description"] = loc.enable_player_color_description
 end
 
 for i, name in ipairs(Color.list) do
