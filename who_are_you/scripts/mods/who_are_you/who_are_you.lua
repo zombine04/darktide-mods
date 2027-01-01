@@ -652,49 +652,60 @@ local function _create_character_text(marker)
     marker.tl_modified = false
 end
 
-mod:hook_safe(CLASS.HudElementWorldMarkers, "event_add_world_marker_unit", function(self, marker_type, unit, callback, data)
-    if _is_player_nameplate(marker_type) then
-        local markers = self._markers_by_type[marker_type]
-        local len = #markers
+local _is_nameplate_enabled = function()
+    return _enabled.nameplate and mod:is_enabled()
+end
 
-        for i = 1, len do
-            local marker = markers[i]
+-- _create_character_text leaves the Havoc rank to _calculate_markers. Where that doesn't write the
+-- nameplate, the earlier callbacks (vanilla's or True Level's) have to run instead.
+local _replace_callbacks = function(marker, player)
+    local event_update_player_name = marker._event_update_player_name
+    local cb_event_player_profile_updated = marker.cb_event_player_profile_updated
 
-            if marker.unit == unit then
-                -- the callbacks below need both, and vanilla doesn't set them for party members in the hub
-                marker.peer_id = marker.peer_id or data:peer_id()
-                marker.player_unique_id = marker.player_unique_id or data:unique_id()
+    marker.wru_callbacks_replaced = true
+    -- vanilla doesn't set these for party members in the hub, but the callbacks need both
+    marker.peer_id = player:peer_id()
+    marker.player_unique_id = player:unique_id()
 
-                marker._event_update_player_name = function(self)
-                    _create_character_text(self)
-                end
-
-                marker.cb_event_player_profile_updated = function(self, synced_peer_id, synced_local_player_id, new_profile, force_update)
-                    local valid = force_update or self.peer_id and self.peer_id == synced_peer_id
-
-                    if not valid then
-                        return
-                    end
-
-                    local updated_title = new_profile and ProfileUtils.character_title(new_profile)
-
-                    if not updated_title then
-                        return
-                    end
-
-                    local player_manager = Managers.player
-                    local player = marker.data
-                    local is_player_valid = player_manager:player_from_unique_id(marker.player_unique_id) ~= nil
-
-                    if is_player_valid and player then
-                        player:set_profile(new_profile)
-                        _create_character_text(marker)
-                    end
-                end
-            end
+    marker._event_update_player_name = function(self)
+        if _is_nameplate_enabled() then
+            _create_character_text(self)
+        elseif event_update_player_name then
+            self.wru_modified = false
+            event_update_player_name(self)
         end
     end
-end)
+
+    marker.cb_event_player_profile_updated = function(self, synced_peer_id, synced_local_player_id, new_profile, force_update)
+        if not _is_nameplate_enabled() then
+            self.wru_modified = false
+            cb_event_player_profile_updated(self, synced_peer_id, synced_local_player_id, new_profile, force_update)
+
+            return
+        end
+
+        local valid = force_update or self.peer_id and self.peer_id == synced_peer_id
+
+        if not valid then
+            return
+        end
+
+        local updated_title = new_profile and ProfileUtils.character_title(new_profile)
+
+        if not updated_title then
+            return
+        end
+
+        local player_manager = Managers.player
+        local player = self.data
+        local is_player_valid = player_manager:player_from_unique_id(self.player_unique_id) ~= nil
+
+        if is_player_valid and player then
+            player:set_profile(new_profile)
+            _create_character_text(self)
+        end
+    end
+end
 
 mod:hook_safe(CLASS.HudElementWorldMarkers, "_calculate_markers", function(self, dt, t)
     if not _enabled.nameplate then
@@ -783,6 +794,10 @@ mod:hook_safe(CLASS.HudElementWorldMarkers, "_calculate_markers", function(self,
                             content.header_text = header_text
                             content.icon_text = icon_text
                         else
+                            if not marker.wru_callbacks_replaced then
+                                _replace_callbacks(marker, player)
+                            end
+
                             local header_text = string_symbol .. " " .. modified_name .. " - " .. character_level .. " \xEE\x80\x86"
                             local title = ProfileUtils.character_title(profile)
 
