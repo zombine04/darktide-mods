@@ -820,20 +820,17 @@ mod:hook_safe(CLASS.HudElementWorldMarkers, "_calculate_markers", function(self,
                                 if rank then
                                     content.header_text = content.header_text:gsub("%d+ \xEE\x80\x86", tostring(rank) .. " \xEE\x81\x8F")
                                 end
-
-                                marker.wru_modified = true
-                                marker.wru_style = mod.current_style
-                                marker.wru_revision = name_revision
-                                marker.tl_modified = false
                             end)
 
                             marker.rank_promise = rank_promise
-                        else
-                            marker.wru_modified = true
-                            marker.wru_style = mod.current_style
-                            marker.wru_revision = name_revision
-                            marker.tl_modified = false
                         end
+
+                        -- not set when the rank arrives: the text can be replaced before that, and then has to be
+                        -- written again
+                        marker.wru_modified = true
+                        marker.wru_style = current_style
+                        marker.wru_revision = name_revision
+                        marker.tl_modified = false
                     end
                 end
             end
