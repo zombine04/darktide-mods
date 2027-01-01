@@ -214,6 +214,12 @@ local data = {
                                 default_value = "default",
                                 options = table.clone(option_tables.color),
                             },
+                            {
+                                setting_id = "share_havoc_missions",
+                                type = "checkbox",
+                                default_value = true,
+                                tooltip = "share_havoc_missions_desc",
+                            },
                         },
                     },
                     {

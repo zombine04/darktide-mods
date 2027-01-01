@@ -912,6 +912,7 @@ local HAVOC_MISSIONS = {
     -- Published by the Havoc Tally add-on. True Level only reads it.
     fallback_share_key = "havoc_tally",
     setting_id = "enable_havoc_missions",
+    share_setting_id = "share_havoc_missions",
     read_local = _read_havoc_missions,
     shared = mod:persistent_table("havoc_missions_shared"),
 }
@@ -938,8 +939,15 @@ local _desync_shared_number = function(number)
     end
 end
 
+-- A number without a sharing option is always shared.
+local _is_sharing_enabled = function(number)
+    local share_setting_id = number.share_setting_id
+
+    return not share_setting_id or mod:get(share_setting_id)
+end
+
 local _publish_shared_number = function(number, withdraw)
-    local local_value = not withdraw and number.local_value
+    local local_value = not withdraw and _is_sharing_enabled(number) and number.local_value
     local value = local_value and tostring(local_value) or nil
 
     if value == number.published then
@@ -1639,6 +1647,12 @@ mod.on_setting_changed = function(id)
     mod._debug_mode = mod:get("enable_debug_mode")
     _refresh_settings()
     mod._is_in_hub = _is_in_hub()
+
+    -- While the mod is off, the hook that sends the numbers is off too.
+    if mod:is_enabled() then
+        _publish_shared_numbers()
+    end
+
     mod.desync_all()
 end
 
