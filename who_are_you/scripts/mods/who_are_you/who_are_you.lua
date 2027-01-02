@@ -3,8 +3,8 @@ local mod = get_mod("who_are_you")
 mod._info = {
     title = "Who Are You",
     author = "Zombine",
-    date = "2026/12/02",
-    version = "3.11.0",
+    date = "2027/01/01",
+    version = "3.12.0",
 }
 mod:info("Version " .. mod._info.version)
 
@@ -18,6 +18,7 @@ local pairs = pairs
 local string_find = string.find
 local string_format = string.format
 local string_gsub = string.gsub
+local string_match = string.match
 local string_sub = string.sub
 local ICONS = {
     steam = "\xEE\x81\xAB",
@@ -34,11 +35,6 @@ local ICON_GLYPHS = {
     ICONS.unknown,
 }
 local NUM_ICONS = #ICON_GLYPHS
-local ICON_PREFIXES = {}
-
-for i = 1, NUM_ICONS do
-    ICON_PREFIXES[i] = ICON_GLYPHS[i] .. " "
-end
 
 -- archetype name -> "<class icon> ", built once so chat names need no new prefix strings
 local ARCHETYPE_ICON_PREFIXES = {}
@@ -64,11 +60,15 @@ local TENTATIVE_EXPIRY = 30
 
 -- ref -> "enable_<ref>" setting id, e.g. nameplate -> enable_nameplate
 local ENABLE_SETTING_IDS = {}
+-- ref -> "platform_icon_<ref>" setting id
+local ICON_SETTING_IDS = {}
 
 for i = 1, #mod.modified_elements do
     local element = mod.modified_elements[i]
+    local ref = string_sub(element, 2)
 
-    ENABLE_SETTING_IDS[string.sub(element, 2)] = "enable" .. element
+    ENABLE_SETTING_IDS[ref] = "enable" .. element
+    ICON_SETTING_IDS[ref] = "platform_icon" .. element
 end
 
 mod._account_names = mod:persistent_table("account_names")
@@ -83,6 +83,8 @@ mod._queue = _queue
 
 -- settings read every frame are cached here instead of calling mod:get
 local _enabled = {}
+-- ref -> platform icon setting of that target, with the global one already filled in
+local _icon_styles = {}
 local _chat_archetype_icon = false
 -- bumped whenever a setting changes, so names built from uncached settings get rebuilt
 local _settings_revision = 0
@@ -93,6 +95,14 @@ local _refresh_settings = function()
 
     for ref, setting_id in pairs(ENABLE_SETTING_IDS) do
         _enabled[ref] = mod:get(setting_id)
+    end
+
+    local global_icon_style = mod:get("platform_icon")
+
+    for ref, setting_id in pairs(ICON_SETTING_IDS) do
+        local icon_style = mod:get(setting_id)
+
+        _icon_styles[ref] = icon_style ~= "use_global" and icon_style or global_icon_style
     end
 
     _settings_revision = _settings_revision + 1
@@ -383,61 +393,142 @@ local _format_inline_code = function(property, value)
     return string_format("{#%s(%s)}", property, value)
 end
 
-local _apply_style = function(name, ref)
+-- Color Selection wraps character names as "{#color(r,g,b)}<name>{#reset()}", but only where its settings
+-- color them. So the name itself tells the player color, whatever the load order.
+-- returns the bare name and its color tag, or an unwrapped name as it is and nil
+local function _split_player_color(name)
+    local color_tag, bare_name = string_match(name, "^({#color%([^)]*%)})(.*){#reset%(%)}$")
+
+    if not color_tag then
+        return name, nil
+    end
+
+    -- the player's own name in chat is wrapped twice
+    bare_name = _split_player_color(bare_name)
+
+    -- not one color for the whole name
+    if string_find(bare_name, "{#", 1, true) then
+        return name, nil
+    end
+
+    return bare_name, color_tag
+end
+
+-- vanilla builds "<icon> <name>", and the icon can be wrapped in markup (PlayStation's own icon, other mods)
+-- returns the bare icon and the name without it, or nil and the name as it is
+local _split_platform_icon = function(account_name)
+    for i = 1, NUM_ICONS do
+        local icon = ICON_GLYPHS[i]
+        local icon_start, icon_end = string_find(account_name, icon, 1, true)
+
+        if icon_start then
+            local text_before = string_sub(account_name, 1, icon_start - 1)
+            local text_behind = string_sub(account_name, icon_end + 1)
+            local name = string_match(text_behind, "^{# *reset%(%)}(.*)$")
+
+            -- a reset tag right behind the icon means that the tags in front of it are only for the icon
+            if name then
+                local other_text, tag = string_match(text_before, "^(.*)({#[^}]*})$")
+
+                while tag and not string_find(tag, "reset", 1, true) do
+                    text_before = other_text
+                    other_text, tag = string_match(text_before, "^(.*)({#[^}]*})$")
+                end
+
+                text_behind = name
+            end
+
+            return icon, text_before .. (string_gsub(text_behind, "^ ", ""))
+        end
+    end
+
+    return nil, account_name
+end
+
+-- tags don't nest, so they are repeated wherever something ends them early: behind a reset tag in the text
+-- (a platform icon with its own color), and between a colored character name and any text behind it, where
+-- Color Selection puts a reset tag on nameplates
+local _repeat_tags = function(text, tags, character_name)
+    text = string_gsub(text, "{# *reset%(%)}", "%0" .. tags)
+
+    if not character_name then
+        return text
+    end
+
+    local _, name_end = string_find(text, character_name, 1, true)
+
+    if name_end and name_end < #text then
+        text = string_sub(text, 1, name_end) .. tags .. string_sub(text, name_end + 1)
+    end
+
+    return text
+end
+
+local _apply_player_color = function(name, color_tag, character_name)
+    if not color_tag then
+        return name
+    end
+
+    return color_tag .. _repeat_tags(name, color_tag, character_name) .. "{#reset()}"
+end
+
+-- the sub name takes its custom color, else the player color: a character name always, an account name if enabled
+local _apply_style = function(name, ref, color_tag, character_name)
     local suffix = ""
+    local tags = ""
 
     if ref and mod:get("enable_override_" .. ref) then
         suffix = "_" .. ref
     end
 
-    name = string_format(" (%s){#reset()}", name)
-
     if mod:get("enable_custom_size" .. suffix) then
         local size = mod:get("sub_name_size" .. suffix)
 
-        name = _format_inline_code("size", size) .. name
+        tags = _format_inline_code("size", size)
     end
 
-    if mod:get("enable_custom_color" .. suffix) then
-        local custom_color = mod:get("custom_color" .. suffix)
+    local custom_color = mod:get("enable_custom_color" .. suffix) and mod:get("custom_color" .. suffix)
 
-        if custom_color and Color[custom_color] then
-            local c = Color[custom_color](255, true)
-            local rgb = string_format("%s,%s,%s", c[2], c[3], c[4])
+    if custom_color and Color[custom_color] then
+        local c = Color[custom_color](255, true)
+        local rgb = string_format("%s,%s,%s", c[2], c[3], c[4])
 
-             name = _format_inline_code("color", rgb) .. name
-        end
+        tags = _format_inline_code("color", rgb) .. tags
+    elseif color_tag and (mod.current_style == "account_first" or mod:get("enable_player_color" .. suffix)) then
+        tags = color_tag .. tags
     end
 
-    return name
+    name = _repeat_tags(string_format(" (%s)", name), tags, color_tag and character_name)
+
+    return tags .. name .. "{#reset()}"
 end
 
 local modify_character_name = function(name, account_name, account_id, ref)
     local display_style = mod.current_style
-    local icon_style = mod:get("platform_icon")
-    local prefix = ""
+    local icon_style = _icon_styles[ref]
+    local character_name, color_tag = _split_player_color(name)
 
-    for i = 1, NUM_ICONS do
-        if string_find(account_name, ICON_GLYPHS[i], 1, true) then
-            prefix = ICON_PREFIXES[i]
+    name = character_name
+
+    -- "account_only" is how vanilla builds the account name
+    if icon_style ~= "account_only" then
+        local icon
+
+        icon, account_name = _split_platform_icon(account_name)
+
+        if icon and icon_style == "character_only" then
+            name = icon .. " " .. name
         end
     end
 
-    if icon_style == "off" then
-        account_name = string_gsub(account_name, prefix, "")
-    elseif icon_style == "character_only" then
-        account_name = string_gsub(account_name, prefix, "")
-        name = prefix .. name
-    end
-
     if display_style == "character_only" or (not mod:get("enable_display_self") and _is_myself(account_id)) then
-        name = name
+        name = _apply_player_color(name, color_tag, character_name)
     elseif display_style == "account_only" then
-        name = account_name
+        name = _apply_player_color(account_name, color_tag, character_name)
     elseif display_style == "character_first" then
-        name =  name .. _apply_style(account_name, ref)
+        name = _apply_player_color(name, color_tag, character_name) .. _apply_style(account_name, ref, color_tag, character_name)
     elseif display_style == "account_first" then
-        name =  account_name .. _apply_style(name, ref)
+        name = _apply_player_color(account_name, color_tag, character_name) .. _apply_style(name, ref, color_tag, character_name)
     end
 
     return name
@@ -446,9 +537,7 @@ end
 -- Chat
 
 -- the sender's class icon prefix, or nil for a blocked sender or an unknown class
-local _archetype_icon_prefix = function(chat, participant)
-    local player_info = chat:_find_participant_player_info(participant)
-
+local _archetype_icon_prefix = function(player_info)
     if not player_info or player_info:is_blocked() then
         return nil
     end
@@ -459,11 +548,26 @@ local _archetype_icon_prefix = function(chat, participant)
     return archetype and ARCHETYPE_ICON_PREFIXES[archetype.name]
 end
 
+-- Color Selection can show the player's own messages as "You" or with the account name
+local _is_own_name_replaced = function(player_info, name)
+    if not player_info or not player_info:is_own_player() then
+        return false
+    end
+
+    return _split_player_color(name) ~= _split_player_color(player_info:character_name())
+end
+
 -- vanilla also uses this for the join and leave notices; the player's own messages don't go through it
-mod:hook(CLASS.ConstantElementChat, "_participant_displayname", function(func, self, participant)
+local _modify_chat_name = function(func, self, participant)
     local character_name = func(self, participant)
 
     if not character_name or character_name == "" then
+        return character_name
+    end
+
+    local player_info = self:_find_participant_player_info(participant)
+
+    if _is_own_name_replaced(player_info, character_name) then
         return character_name
     end
 
@@ -480,15 +584,23 @@ mod:hook(CLASS.ConstantElementChat, "_participant_displayname", function(func, s
 
     -- independent of the chat target, so class icons can be shown without account names
     if _chat_archetype_icon then
-        local prefix = _archetype_icon_prefix(self, participant)
+        local prefix = _archetype_icon_prefix(player_info)
 
         if prefix then
-            return prefix .. name
+            local _, color_tag = _split_player_color(character_name)
+
+            return (color_tag or "") .. prefix .. name
         end
     end
 
     return name
-end)
+end
+
+-- hooked once all mods are loaded, so it runs around the hooks they set while loading: Color Selection's
+-- repaints the whole name, and would drop the sub name's own color if it ran last
+mod.on_all_mods_loaded = function()
+    mod:hook(CLASS.ConstantElementChat, "_participant_displayname", _modify_chat_name)
+end
 
 -- Lobby
 
@@ -577,45 +689,60 @@ local function _create_character_text(marker)
     marker.tl_modified = false
 end
 
-mod:hook_safe(CLASS.HudElementWorldMarkers, "event_add_world_marker_unit", function(self, marker_type, unit, callback, data)
-    if _is_player_nameplate(marker_type) then
-        local markers = self._markers_by_type[marker_type]
-        local len = #markers
+local _is_nameplate_enabled = function()
+    return _enabled.nameplate and mod:is_enabled()
+end
 
-        for i = 1, len do
-            local marker = markers[i]
+-- _create_character_text leaves the Havoc rank to _calculate_markers. Where that doesn't write the
+-- nameplate, the earlier callbacks (vanilla's or True Level's) have to run instead.
+local _replace_callbacks = function(marker, player)
+    local event_update_player_name = marker._event_update_player_name
+    local cb_event_player_profile_updated = marker.cb_event_player_profile_updated
 
-            if marker.unit == unit then
-                marker._event_update_player_name = function(self)
-                    _create_character_text(self)
-                end
+    marker.wru_callbacks_replaced = true
+    -- vanilla doesn't set these for party members in the hub, but the callbacks need both
+    marker.peer_id = player:peer_id()
+    marker.player_unique_id = player:unique_id()
 
-                marker.cb_event_player_profile_updated = function(self, synced_peer_id, synced_local_player_id, new_profile, force_update)
-                    local valid = force_update or self.peer_id and self.peer_id == synced_peer_id
-
-                    if not valid then
-                        return
-                    end
-
-                    local updated_title = new_profile and ProfileUtils.character_title(new_profile)
-
-                    if not updated_title then
-                        return
-                    end
-
-                    local player_manager = Managers.player
-                    local player = marker.data
-                    local is_player_valid = player_manager:player_from_unique_id(marker.player_unique_id) ~= nil
-
-                    if is_player_valid and player then
-                        player:set_profile(new_profile)
-                        _create_character_text(marker)
-                    end
-                end
-            end
+    marker._event_update_player_name = function(self)
+        if _is_nameplate_enabled() then
+            _create_character_text(self)
+        elseif event_update_player_name then
+            self.wru_modified = false
+            event_update_player_name(self)
         end
     end
-end)
+
+    marker.cb_event_player_profile_updated = function(self, synced_peer_id, synced_local_player_id, new_profile, force_update)
+        if not _is_nameplate_enabled() then
+            self.wru_modified = false
+            cb_event_player_profile_updated(self, synced_peer_id, synced_local_player_id, new_profile, force_update)
+
+            return
+        end
+
+        local valid = force_update or self.peer_id and self.peer_id == synced_peer_id
+
+        if not valid then
+            return
+        end
+
+        local updated_title = new_profile and ProfileUtils.character_title(new_profile)
+
+        if not updated_title then
+            return
+        end
+
+        local player_manager = Managers.player
+        local player = self.data
+        local is_player_valid = player_manager:player_from_unique_id(self.player_unique_id) ~= nil
+
+        if is_player_valid and player then
+            player:set_profile(new_profile)
+            _create_character_text(self)
+        end
+    end
+end
 
 mod:hook_safe(CLASS.HudElementWorldMarkers, "_calculate_markers", function(self, dt, t)
     if not _enabled.nameplate then
@@ -649,6 +776,17 @@ mod:hook_safe(CLASS.HudElementWorldMarkers, "_calculate_markers", function(self,
                     if account_name and profile and content.header_text then
                         local character_name = player:name()
                         local modified_name = modify_character_name(character_name, account_name, account_id, "nameplate")
+                        local _, color_tag = _split_player_color(character_name)
+
+                        -- Color Selection takes a reset tag off the line when it paints it again, so the
+                        -- text behind a colored name gets its default color from a tag of its own
+                        if color_tag then
+                            local default_color = marker.widget.style.header_text.default_text_color
+                            local rgb = string_format("%s,%s,%s", default_color[2], default_color[3], default_color[4])
+
+                            modified_name = modified_name .. _format_inline_code("color", rgb)
+                        end
+
                         local character_level = profile.current_level or 1
                         local archetype = profile.archetype
                         local archetype_name = archetype and archetype.name
@@ -693,6 +831,10 @@ mod:hook_safe(CLASS.HudElementWorldMarkers, "_calculate_markers", function(self,
                             content.header_text = header_text
                             content.icon_text = icon_text
                         else
+                            if not marker.wru_callbacks_replaced then
+                                _replace_callbacks(marker, player)
+                            end
+
                             local header_text = string_symbol .. " " .. modified_name .. " - " .. character_level .. " \xEE\x80\x86"
                             local title = ProfileUtils.character_title(profile)
 
@@ -706,31 +848,26 @@ mod:hook_safe(CLASS.HudElementWorldMarkers, "_calculate_markers", function(self,
                         local TrueLevel = get_mod("true_level")
                         local true_level_enabled = TrueLevel and TrueLevel:is_enabled() and TrueLevel.is_enabled_feature("nameplate")
 
-                        if not true_level_enabled and not is_combat then
-                            if character_level >= 30 then
-                                local rank_promise = Managers.data_service.havoc:havoc_rank_cadence_high(player:account_id())
+                        if not true_level_enabled and not is_combat and character_level >= 30 then
+                            local rank_promise = Managers.data_service.havoc:havoc_rank_cadence_high(player:account_id())
 
-                                rank_promise:next(function (rank)
-                                    marker.rank_promise = nil
+                            rank_promise:next(function (rank)
+                                marker.rank_promise = nil
 
-                                    if rank then
-                                        content.header_text = content.header_text:gsub("%d+ \xEE\x80\x86", tostring(rank) .. " \xEE\x81\x8F")
-                                    end
+                                if rank then
+                                    content.header_text = content.header_text:gsub("%d+ \xEE\x80\x86", tostring(rank) .. " \xEE\x81\x8F")
+                                end
+                            end)
 
-                                    marker.wru_modified = true
-                                    marker.wru_style = mod.current_style
-                                    marker.wru_revision = name_revision
-                                    marker.tl_modified = false
-                                end)
-
-                                marker.rank_promise = rank_promise
-                            end
-                        else
-                            marker.wru_modified = true
-                            marker.wru_style = mod.current_style
-                            marker.wru_revision = name_revision
-                            marker.tl_modified = false
+                            marker.rank_promise = rank_promise
                         end
+
+                        -- not set when the rank arrives: the text can be replaced before that, and then has to be
+                        -- written again
+                        marker.wru_modified = true
+                        marker.wru_style = current_style
+                        marker.wru_revision = name_revision
+                        marker.tl_modified = false
                     end
                 end
             end
@@ -754,7 +891,9 @@ local modify_player_panel_name = function(self, dt, t, player)
         container_size[1] = 500
     end
 
-    if self.wru_style ~= mod.current_style or not self.wru_modified or self.wru_revision ~= _name_revision then
+    -- vanilla writes the panel's text again when the name changes, and its player color is part of the name
+    if self.wru_style ~= mod.current_style or not self.wru_modified or self.wru_revision ~= _name_revision
+        or self.wru_player_name ~= self._current_player_name then
         local profile = player:profile()
         local account_id = player:account_id()
         local account_name = mod.account_name(account_id)
@@ -769,6 +908,7 @@ local modify_player_panel_name = function(self, dt, t, player)
             self.wru_modified = true
             self.wru_style = mod.current_style
             self.wru_revision = _name_revision
+            self.wru_player_name = self._current_player_name
             self.tl_modified = false
         end
     end
@@ -950,6 +1090,42 @@ end)
 
 local requests = {}
 local num_requests = 0
+-- player rows of the latest group preview
+local preview_rows = {}
+local num_preview_rows = 0
+
+-- leaves the row untouched while the account name is unknown, so the next update tries again
+local _add_account_name = function(widget, account_id)
+    if widget.wru_modified then
+        return
+    end
+
+    local account_name = mod.account_name(account_id)
+
+    if account_name then
+        local content = widget.content
+
+        content.character_name = modify_character_name(content.character_name, account_name, account_id, "group_finder")
+        widget.wru_modified = true
+    end
+end
+
+-- Color Selection wraps an empty name too
+local _is_name_missing = function(name)
+    return _split_player_color(name) == ""
+end
+
+-- vanilla writes the character name once, and leaves it empty while the player's presence is not loaded
+local _fill_in_character_name = function(widget, account_id)
+    local player_info = Managers.data_service.social:get_player_info_by_account_id(account_id)
+    local character_name = player_info:character_name()
+
+    if not _is_name_missing(character_name) then
+        widget.content.character_name = character_name
+        widget.wru_name_missing = false
+        widget.wru_modified = false
+    end
+end
 
 mod:hook_safe(CLASS.GroupFinderView, "update", function(self)
     if not _enabled.group_finder then
@@ -958,28 +1134,29 @@ mod:hook_safe(CLASS.GroupFinderView, "update", function(self)
 
     for i = 1, num_requests do
         local request = requests[i]
-        local widget = request.widget
-        local account_id = request.account_id
 
-        if not widget.wru_modified then
-            local account_name = mod.account_name(account_id)
+        _add_account_name(request.widget, request.account_id)
+    end
 
-            if account_name then
-                local ref = "group_finder"
-                local character_name = widget.content.character_name
+    -- the rows outlive a closed preview, so they are only looked at while one is open
+    if self._previewed_group_id then
+        for i = 1, num_preview_rows do
+            local widget = preview_rows[i]
+            -- a row's position does not match group.members: vanilla lists members more than once
+            -- and shows no row for those without presence data
+            local account_id = widget.content.element.account_id
 
-                widget.content.character_name = modify_character_name(character_name, account_name, account_id, ref)
-                widget.wru_modified = true
+            if widget.wru_name_missing then
+                _fill_in_character_name(widget, account_id)
             end
+
+            _add_account_name(widget, account_id)
         end
     end
 end)
 
-mod:hook_safe(CLASS.GroupFinderView, "_populate_player_request_grid", function(self)
-    if not _enabled.group_finder then
-        return
-    end
-
+-- not _populate_player_request_grid: once the grid has been drawn, it builds the new rows later
+mod:hook_safe(CLASS.GroupFinderView, "_on_populate_player_request_grid_completed", function(self)
     table.clear(requests)
     num_requests = 0
 
@@ -1004,43 +1181,22 @@ mod:hook_safe(CLASS.GroupFinderView, "_populate_player_request_grid", function(s
     end
 end)
 
+-- the update hook names the rows, in the same frame and before they are drawn
 mod:hook_safe(CLASS.GroupFinderView, "_populate_preview_grid", function(self)
+    table.clear(preview_rows)
+    num_preview_rows = 0
+
     local grid = self._preview_grid
     local widgets = grid and grid:widgets() or {}
-    local player_widgets = {}
-    local num_player_widgets = 0
-    local members = nil
 
     for i = 1, #widgets do
         local widget = widgets[i]
         local element = widget.content.element
 
-        if element then
-            local widget_type = element.widget_type
-
-            if widget_type == "group" then
-                members = element.group.members
-            elseif widget_type == "player_request_entry" then
-                num_player_widgets = num_player_widgets + 1
-                player_widgets[num_player_widgets] = widget
-            end
-        end
-    end
-
-    if members and num_player_widgets > 0 then
-        for i = 1, num_player_widgets do
-            local widget = player_widgets[i]
-            local member = members[i]
-            local account_id = member.account_id
-            local account_name = mod.account_name(account_id)
-
-            if account_name then
-                local ref = "group_finder"
-                local character_name = widget.content.character_name
-
-                widget.content.character_name = modify_character_name(character_name, account_name, account_id, ref)
-                widget.wru_modified = true
-            end
+        if element and element.widget_type == "player_request_entry" then
+            num_preview_rows = num_preview_rows + 1
+            preview_rows[num_preview_rows] = widget
+            widget.wru_name_missing = _is_name_missing(widget.content.character_name)
         end
     end
 end)
@@ -1455,6 +1611,8 @@ end)
 
 mod.on_setting_changed = function()
     _refresh_settings()
+    -- names that are already shown get rebuilt with the new colors
+    _name_revision = _name_revision + 1
 end
 
 mod.on_game_state_changed = function(status, state_name)
