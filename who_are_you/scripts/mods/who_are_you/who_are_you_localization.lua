@@ -19,6 +19,7 @@ mod.sub_name_options = {
     "enable_custom_size",
     "enable_override",
     "enable_player_color",
+    "platform_icon",
     "sub_name_size",
 }
 
@@ -119,7 +120,7 @@ local loc = {
         ru = "Иконка платформы",
         ["zh-cn"] = "平台图标",
         ["zh-tw"] = "平台圖示",
-        fr = "Logo de la platforme",
+        fr = "Logo de la plateforme",
         de = "Plattform-Symbol",
         es = "Icono de plataforma",
         it = "Icona piattaforma",
@@ -129,6 +130,20 @@ local loc = {
     },
     off = {
         en = Localize("loc_setting_checkbox_off"),
+    },
+    use_global = {
+        en = "Use Global Setting",
+        ja = "グローバル設定を使用する",
+        ru = "Использовать глобальную настройку",
+        ["zh-cn"] = "使用全局设置",
+        ["zh-tw"] = "使用全域設定",
+        fr = "Utiliser le paramètre global",
+        de = "Globale Einstellung verwenden",
+        es = "Usar ajuste global",
+        it = "Usa impostazione globale",
+        ko = "전역 설정 사용",
+        pl = "Użyj ustawienia globalnego",
+        ["pt-br"] = "Usar configuração global",
     },
     chat_archetype_icon = {
         en = "Class Icon in Chat",

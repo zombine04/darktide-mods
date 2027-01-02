@@ -35,11 +35,6 @@ local ICON_GLYPHS = {
     ICONS.unknown,
 }
 local NUM_ICONS = #ICON_GLYPHS
-local ICON_PREFIXES = {}
-
-for i = 1, NUM_ICONS do
-    ICON_PREFIXES[i] = ICON_GLYPHS[i] .. " "
-end
 
 -- archetype name -> "<class icon> ", built once so chat names need no new prefix strings
 local ARCHETYPE_ICON_PREFIXES = {}
@@ -65,11 +60,15 @@ local TENTATIVE_EXPIRY = 30
 
 -- ref -> "enable_<ref>" setting id, e.g. nameplate -> enable_nameplate
 local ENABLE_SETTING_IDS = {}
+-- ref -> "platform_icon_<ref>" setting id
+local ICON_SETTING_IDS = {}
 
 for i = 1, #mod.modified_elements do
     local element = mod.modified_elements[i]
+    local ref = string_sub(element, 2)
 
-    ENABLE_SETTING_IDS[string.sub(element, 2)] = "enable" .. element
+    ENABLE_SETTING_IDS[ref] = "enable" .. element
+    ICON_SETTING_IDS[ref] = "platform_icon" .. element
 end
 
 mod._account_names = mod:persistent_table("account_names")
@@ -84,6 +83,8 @@ mod._queue = _queue
 
 -- settings read every frame are cached here instead of calling mod:get
 local _enabled = {}
+-- ref -> platform icon setting of that target, with the global one already filled in
+local _icon_styles = {}
 local _chat_archetype_icon = false
 -- bumped whenever a setting changes, so names built from uncached settings get rebuilt
 local _settings_revision = 0
@@ -94,6 +95,14 @@ local _refresh_settings = function()
 
     for ref, setting_id in pairs(ENABLE_SETTING_IDS) do
         _enabled[ref] = mod:get(setting_id)
+    end
+
+    local global_icon_style = mod:get("platform_icon")
+
+    for ref, setting_id in pairs(ICON_SETTING_IDS) do
+        local icon_style = mod:get(setting_id)
+
+        _icon_styles[ref] = icon_style ~= "use_global" and icon_style or global_icon_style
     end
 
     _settings_revision = _settings_revision + 1
@@ -405,11 +414,46 @@ local function _split_player_color(name)
     return bare_name, color_tag
 end
 
+-- vanilla builds "<icon> <name>", and the icon can be wrapped in markup (PlayStation's own icon, other mods)
+-- returns the bare icon and the name without it, or nil and the name as it is
+local _split_platform_icon = function(account_name)
+    for i = 1, NUM_ICONS do
+        local icon = ICON_GLYPHS[i]
+        local icon_start, icon_end = string_find(account_name, icon, 1, true)
+
+        if icon_start then
+            local text_before = string_sub(account_name, 1, icon_start - 1)
+            local text_behind = string_sub(account_name, icon_end + 1)
+            local name = string_match(text_behind, "^{# *reset%(%)}(.*)$")
+
+            -- a reset tag right behind the icon means that the tags in front of it are only for the icon
+            if name then
+                local other_text, tag = string_match(text_before, "^(.*)({#[^}]*})$")
+
+                while tag and not string_find(tag, "reset", 1, true) do
+                    text_before = other_text
+                    other_text, tag = string_match(text_before, "^(.*)({#[^}]*})$")
+                end
+
+                text_behind = name
+            end
+
+            return icon, text_before .. (string_gsub(text_behind, "^ ", ""))
+        end
+    end
+
+    return nil, account_name
+end
+
 -- tags don't nest, so they are repeated wherever something ends them early: behind a reset tag in the text
--- (another mod's platform icon color), and between the character name and any text behind it, where Color
--- Selection puts a reset tag on nameplates
+-- (a platform icon with its own color), and between a colored character name and any text behind it, where
+-- Color Selection puts a reset tag on nameplates
 local _repeat_tags = function(text, tags, character_name)
-    text = string_gsub(text, "{#reset%(%)}", "%0" .. tags)
+    text = string_gsub(text, "{# *reset%(%)}", "%0" .. tags)
+
+    if not character_name then
+        return text
+    end
 
     local _, name_end = string_find(text, character_name, 1, true)
 
@@ -454,34 +498,27 @@ local _apply_style = function(name, ref, color_tag, character_name)
         tags = color_tag .. tags
     end
 
-    name = string_format(" (%s)", name)
-
-    if color_tag then
-        name = _repeat_tags(name, tags, character_name)
-    end
+    name = _repeat_tags(string_format(" (%s)", name), tags, color_tag and character_name)
 
     return tags .. name .. "{#reset()}"
 end
 
 local modify_character_name = function(name, account_name, account_id, ref)
     local display_style = mod.current_style
-    local icon_style = mod:get("platform_icon")
-    local prefix = ""
+    local icon_style = _icon_styles[ref]
     local character_name, color_tag = _split_player_color(name)
 
     name = character_name
 
-    for i = 1, NUM_ICONS do
-        if string_find(account_name, ICON_GLYPHS[i], 1, true) then
-            prefix = ICON_PREFIXES[i]
-        end
-    end
+    -- "account_only" is how vanilla builds the account name
+    if icon_style ~= "account_only" then
+        local icon
 
-    if icon_style == "off" then
-        account_name = string_gsub(account_name, prefix, "")
-    elseif icon_style == "character_only" then
-        account_name = string_gsub(account_name, prefix, "")
-        name = prefix .. name
+        icon, account_name = _split_platform_icon(account_name)
+
+        if icon and icon_style == "character_only" then
+            name = icon .. " " .. name
+        end
     end
 
     if display_style == "character_only" or (not mod:get("enable_display_self") and _is_myself(account_id)) then
