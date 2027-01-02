@@ -17,7 +17,8 @@ local _is_display_location = function()
     return mod._nameplate_display_location ~= "mourningstar_only" or mod._is_in_hub
 end
 
--- Vanilla (or Who Are You) writes its own text after a name or profile change. The levels are then added again.
+-- Vanilla (or Who Are You) writes its own text after a name or profile change. The account name and the levels are
+-- then added again.
 -- Most of these events are about other players, so the text often stays as it is.
 local _wrap_callback = function(marker, name)
     local callback = marker[name]
@@ -26,42 +27,61 @@ local _wrap_callback = function(marker, name)
         return
     end
 
-    marker[name] = function(self, ...)
+    local peer_id = marker.data:peer_id()
+
+    marker[name] = function(self, synced_peer_id, synced_local_player_id, new_profile, force_update)
+        -- The nameplate of a player who left stays registered while a view is open, and the same peer can come back.
+        if self.data.__deleted then
+            return
+        end
+
         local content = self.widget.content
         local header_text = content.header_text
 
-        callback(self, ...)
+        -- Vanilla leaves out a party member's own profile change, so the nameplate would keep the old title.
+        callback(self, synced_peer_id, synced_local_player_id, new_profile, force_update or synced_peer_id == peer_id)
 
         if content.header_text ~= header_text then
+            self.wru_modified = false
             self.tl_modified = false
+        end
+    end
+end
+
+-- The levels are written into the text that is already there. A nameplate is only created again where that
+-- would leave a level or an account name behind.
+local _refresh_nameplates = function(self, markers_by_id)
+    local nameplates = self._nameplate_units
+    local is_display_location = _is_display_location()
+    local is_wru_enabled = mod.is_wru_enabled(ref)
+
+    for unit, data in pairs(nameplates) do
+        local marker_id = data.marker_id
+        local marker = markers_by_id[marker_id]
+
+        if marker then
+            -- Other mods clear the modified flags while the text is still there. These two stay once the account name
+            -- or the levels have been written.
+            local has_account_name = marker.wru_style
+            local has_levels = marker.tl_callbacks_wrapped
+
+            if has_account_name and not is_wru_enabled or has_levels and not is_display_location then
+                Managers.event:trigger("remove_world_marker", marker_id)
+
+                nameplates[unit] = nil
+                -- The game adds missing nameplates only every 4 seconds, so let it do that right away.
+                self._scan_delay_duration = 0
+            else
+                -- Who Are You writes its part again as well, in the next frame.
+                marker.wru_modified = false
+                marker.tl_modified = false
+            end
         end
     end
 end
 
 local _update_nameplates = function(self)
     if not mod.is_enabled_feature(ref) then
-        return
-    end
-
-    if mod.should_replace(ref) then
-        local nameplate_units = self._nameplate_units
-
-        for unit, data in pairs(nameplate_units) do
-            local marker_id = data.marker_id
-
-            if marker_id then
-                Managers.event:trigger("remove_world_marker", marker_id)
-
-                nameplate_units[unit] = nil
-            end
-        end
-
-        mod.synced(ref)
-
-        return
-    end
-
-    if not _is_display_location() then
         return
     end
 
@@ -75,6 +95,15 @@ local _update_nameplates = function(self)
     end
 
     if markers_by_id then
+        if mod.should_replace(ref) then
+            _refresh_nameplates(self, markers_by_id)
+            mod.synced(ref)
+        end
+
+        if not _is_display_location() then
+            return
+        end
+
         for _, data in pairs(nameplates) do
             local id = data.marker_id
             local marker = markers_by_id[id]
