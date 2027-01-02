@@ -156,6 +156,17 @@ for _, element in ipairs(mod.modified_elements) do
         type = "group",
         sub_widgets = {
             {
+                setting_id = "platform_icon" .. element,
+                type = "dropdown",
+                default_value = "use_global",
+                options = {
+                    { text = "use_global", value = "use_global" },
+                    { text = "off", value = "off" },
+                    { text = "character_only", value = "character_only" },
+                    { text = "account_only", value = "account_only" },
+                },
+            },
+            {
                 setting_id = "enable_override" .. element,
                 type = "checkbox",
                 default_value = false,
