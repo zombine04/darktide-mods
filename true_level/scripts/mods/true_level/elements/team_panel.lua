@@ -158,6 +158,15 @@ local _trim_previous_salvage = function(text, previous_text)
     return text, string.rep(RICH_TEXT_RESET, trailing_reset_count), true
 end
 
+-- Color Selection clears tl_modified without restoring the name, so the text to
+-- render can already be our level text, plus the reset it puts behind every name.
+-- Kept as base text, that reset would be undone and added again every frame.
+local _is_level_text = function(text, level_text, salvage_text)
+    local name = _trim_previous_salvage(text, salvage_text)
+
+    return (_trim_trailing_resets(name)) == (_trim_trailing_resets(level_text))
+end
+
 local _reset_salvage_state = function(panel)
     panel.tl_salvage_text = nil
     panel.tl_salvage_base_text = nil
@@ -533,18 +542,25 @@ local _update_team_panels = function(self)
                 if true_levels then
                     local widget = panel._widgets_by_name.player_name
                     local content = widget.content
-                    local container_size = widget.style.text.size
+                    local text_style = widget.style.text
+                    local container_size = text_style.size
                     local player_name = content.text
                     local level_text = mod.replace_level(player_name, true_levels, ref, true)
 
                     content.text = level_text
+                    -- Retained widgets are only redrawn when marked dirty.
+                    widget.dirty = true
                     panel.tl_modified = true
                     panel.tl_level_text = level_text
-                    panel.tl_level_base_text = player_name
+                    panel.tl_level_base_text = not _is_level_text(player_name, level_text, panel.tl_salvage_text) and player_name or nil
 
                     if container_size then
                         container_size[1] = 500
                     end
+
+                    -- In the hub the own panel has no size, and Who Are You resets the size
+                    -- of the others on every update. The addition works for both.
+                    text_style.size_addition = mod._is_in_hub and mod._hub_name_size_addition or nil
 
                     mod.debug.rendered(panel, character_id, ref)
                 end

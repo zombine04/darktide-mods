@@ -113,6 +113,26 @@ local data = {
                         },
                     },
                     {
+                        setting_id = "enable_account_level",
+                        type = "checkbox",
+                        default_value = false,
+                        tooltip = "account_level_desc",
+                        sub_widgets = {
+                            {
+                                setting_id = "account_level_icon",
+                                type = "dropdown",
+                                default_value = mod._symbols.player,
+                                options = table.clone(option_tables.symbol),
+                            },
+                            {
+                                setting_id = "account_level_color",
+                                type = "dropdown",
+                                default_value = "default",
+                                options = table.clone(option_tables.color),
+                            },
+                        },
+                    },
+                    {
                         setting_id = "enable_prestige_level",
                         type = "checkbox",
                         default_value = false,
@@ -177,6 +197,32 @@ local data = {
                         },
                     },
                     {
+                        setting_id = "enable_havoc_missions",
+                        type = "checkbox",
+                        default_value = false,
+                        tooltip = "havoc_missions_desc",
+                        sub_widgets = {
+                            {
+                                setting_id = "havoc_missions_icon",
+                                type = "dropdown",
+                                default_value = mod._symbols.penance,
+                                options = table.clone(option_tables.symbol),
+                            },
+                            {
+                                setting_id = "havoc_missions_color",
+                                type = "dropdown",
+                                default_value = "default",
+                                options = table.clone(option_tables.color),
+                            },
+                            {
+                                setting_id = "share_havoc_missions",
+                                type = "checkbox",
+                                default_value = true,
+                                tooltip = "share_havoc_missions_desc",
+                            },
+                        },
+                    },
+                    {
                         setting_id = "separator",
                         type = "dropdown",
                         default_value = " ",
@@ -233,6 +279,28 @@ for i, ele in ipairs(mod._elements) do
                         options = get_child_options("color"),
                     },
                 }
+            },
+            {
+                setting_id = "enable_account_level_" .. ele,
+                type = "dropdown",
+                -- the main menu already shows the account level below the character slots
+                default_value = ele == "main_menu" and "off" or "use_global",
+                tooltip = "account_level_desc",
+                options = get_child_options("toggle"),
+                sub_widgets = {
+                    {
+                        setting_id = "account_level_icon_" .. ele,
+                        type = "dropdown",
+                        default_value = "use_global",
+                        options = get_child_options("symbol"),
+                    },
+                    {
+                        setting_id = "account_level_color_" .. ele,
+                        type = "dropdown",
+                        default_value = "use_global",
+                        options = get_child_options("color"),
+                    },
+                },
             },
             {
                 setting_id = "enable_prestige_level_" .. ele,
@@ -302,6 +370,27 @@ for i, ele in ipairs(mod._elements) do
                 },
             },
             {
+                setting_id = "enable_havoc_missions_" .. ele,
+                type = "dropdown",
+                default_value = "use_global",
+                tooltip = "havoc_missions_desc",
+                options = get_child_options("toggle"),
+                sub_widgets = {
+                    {
+                        setting_id = "havoc_missions_icon_" .. ele,
+                        type = "dropdown",
+                        default_value = "use_global",
+                        options = get_child_options("symbol"),
+                    },
+                    {
+                        setting_id = "havoc_missions_color_" .. ele,
+                        type = "dropdown",
+                        default_value = "use_global",
+                        options = get_child_options("color"),
+                    },
+                },
+            },
+            {
                 setting_id = "separator_" .. ele,
                 type = "dropdown",
                 default_value = "use_global",
@@ -312,6 +401,14 @@ for i, ele in ipairs(mod._elements) do
 
     if ele == "team_panel" then
         table.append(widgets[#widgets].sub_widgets, {
+            {
+                setting_id = "hub_name_extra_width",
+                type = "numeric",
+                default_value = 300,
+                range = { 0, 700 },
+                step_size_value = 10,
+                tooltip = "hub_name_extra_width_desc",
+            },
             {
                 setting_id = "player_salvage_style",
                 type = "dropdown",
